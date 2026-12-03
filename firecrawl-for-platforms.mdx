@@ -111,7 +111,7 @@ When a Gateway account runs out of credits, its requests to the Firecrawl API re
 
 ## Limits
 
-Account creation is limited per integration, both in how many accounts an integration can create and in how fast. The limits grow with your organization's relationship with Firecrawl and never affect accounts you have already created. A repeated call for a user you have already provisioned returns the existing account and does not count toward the account limit. The address you send for a Standard account has to be one your user can receive mail at.
+Account creation is limited per integration, both in how many accounts an integration can create and in how fast. The limits grow with your organization's relationship with Firecrawl and never affect accounts you have already created. A repeated call for a user you have already provisioned returns the existing account and does not count toward the account limit. An account you [disable](#disable-account) stops counting toward the limit, but the accounts your integration creates in any 24 hours, disabled ones included, still cannot exceed it. The address you send for a Standard account has to be one your user can receive mail at.
 
 Until your platform is verified, volume is limited; see [Before you are verified](#before-you-are-verified). If you reach a limit, or you are planning a production integration, write to [partnerships@firecrawl.dev](mailto:partnerships@firecrawl.dev) with your integration ID and the volume you expect. If Firecrawl suspends your integration, write to [help@firecrawl.com](mailto:help@firecrawl.com).
 
@@ -191,8 +191,8 @@ For a Gateway integration the response also carries the enrollment status:
 |--------|-------------|
 | `400`  | Bad request - `email` is missing or malformed |
 | `401`  | Unauthorized - the platform key is incorrect or invalid |
-| `403`  | Refused - the body's `error.code` says why: `partner_account_cap_reached` (the integration is at its account limit; see [The limit error](#the-limit-error)), `partner_provisioning_email_rejected` (the address cannot be used for a Firecrawl account) or `partner_integration_suspended`. See [Limits](#limits) |
-| `429`  | Too many requests - `rate_limit_exceeded`; slow down and retry |
+| `403`  | Refused - the body's `error.code` says why: `partner_account_cap_reached` (the integration is at its account limit; see [The limit error](#the-limit-error)), `partner_provisioning_email_rejected` (the address cannot be used for a Firecrawl account), `partner_account_disabled` (you [disabled](#disable-account) this user's account; it is not reactivated, so provision a different address) or `partner_integration_suspended`. See [Limits](#limits) |
+| `429`  | Too many requests - `rate_limit_exceeded` (slow down and retry) or `partner_account_daily_limit_reached` (the integration created as many accounts in the last 24 hours as its account limit allows; retry later) |
 | `502`  | Firecrawl could not reach its billing provider while setting the account up - retry the request |
 | `503`  | Firecrawl could not check the rate limit - retry shortly |
 | `500`  | Internal server error - these errors are monitored by Firecrawl |
@@ -306,6 +306,65 @@ curl -X POST "https://integrations.firecrawl.dev/partner/v1/api-keys/rotate" \
 | `401`  | Unauthorized - the platform key is incorrect or invalid |
 | `404`  | API key not identifiable - the key does not exist or was not created through your integration |
 | `500`  | Internal server error - these errors are monitored by Firecrawl |
+
+---
+
+### Disable account
+
+Disables an account your integration provisioned, for example one created to abuse your platform. Every API key on the account is deleted, so requests with them return `401`, and the account can no longer use Firecrawl or spend credits. The account's usage history stays.
+
+```
+POST /partner/v1/accounts/disable
+```
+
+#### Behavior
+
+- Name the account with the same `email` you provisioned it with.
+- A disabled account is not reactivated: a later [Create user](#create-user) call for the same address returns `403` with `partner_account_disabled`. To serve that user again, provision a different address.
+- A disabled account no longer counts toward your account limit. See [Limits](#limits).
+- Repeating the call is safe. It returns `200` with `alreadyDisabled: true` and the time of the first call, and it finishes a call that failed partway.
+
+#### Request
+
+```bash cURL
+curl -X POST "https://integrations.firecrawl.dev/partner/v1/accounts/disable" \
+  -H "Authorization: Bearer <platform key>" \
+  -H "Content-Type: application/json" \
+  -d '{"email": "user@example.com"}'
+```
+
+**Body**
+
+| Field   | Type   | Required | Description |
+|---------|--------|----------|-------------|
+| `email` | string | Yes      | The email address you provisioned the account with |
+
+#### Response
+
+**`200 OK`**
+
+```json
+{
+  "disabled": true,
+  "alreadyDisabled": false,
+  "disabledAt": "2026-12-04T09:30:00.000Z"
+}
+```
+
+| Field             | Type    | Description |
+|-------------------|---------|-------------|
+| `disabled`        | boolean | Always `true` |
+| `alreadyDisabled` | boolean | `true` if an earlier call had already disabled the account |
+| `disabledAt`      | string  | When the account was first disabled (ISO 8601) |
+
+#### Errors
+
+| Status | Description |
+|--------|-------------|
+| `400`  | Bad request - `email` is missing or malformed |
+| `401`  | Unauthorized - the platform key is incorrect or invalid |
+| `404`  | `partner_account_not_found` - your integration did not provision an account for this address |
+| `500`  | `partner_account_disable_failed` - retry the request; repeating it is safe |
 
 ---
 
