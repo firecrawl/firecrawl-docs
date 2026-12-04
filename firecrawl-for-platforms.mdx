@@ -18,7 +18,7 @@ There are two integration types. Both provision accounts the same way through th
 - **Standard**: your users pay Firecrawl. Each provisioned account keeps its own Firecrawl plan and billing and upgrades with Firecrawl directly. See [Credits for provisioned accounts](#credits-for-provisioned-accounts) for what a new account starts with.
 - **Gateway**: your organization funds your users. Accounts your integration creates are enrolled in Gateway, so their eligible usage bills to your organization. See [Gateway](#gateway) below.
 
-You choose the integration type when you create the integration. It is not easy to change afterwards, so we recommend reviewing both options carefully before you accept the agreement. See the [Firecrawl for Platforms page](https://www.firecrawl.dev/firecrawl-for-platforms) for an overview.
+You choose the integration type when you create the integration. It is not easy to change afterwards, so we recommend reviewing both options carefully before you accept the agreement. To change it later, write to [help@firecrawl.com](mailto:help@firecrawl.com). See the [Firecrawl for Platforms page](https://www.firecrawl.dev/firecrawl-for-platforms) for an overview.
 
 ### Standard and Gateway in one organization
 
@@ -40,6 +40,7 @@ Some partner offers include promotional credits for provisioned users; when they
 Gateway is an integration type, not a separate API. The same endpoints apply, called with your Gateway integration's own platform key. What changes for a Gateway integration:
 
 - Accounts are created for your integration alone and are API-only, with no dashboard login of their own. A request never attaches to an existing Firecrawl account, even when the email matches one.
+- Usage your organization paid for is reported per account by [Get usage](#get-usage).
 - Eligible usage bills to your organization. See [Credits for provisioned accounts](#credits-for-provisioned-accounts) for when a user's own credits are used first.
 - Responses from `POST /partner/v1/accounts` carry a `gatewayStatus` field.
 - The integration accepts the Gateway version of the agreement when it is created.
@@ -49,6 +50,16 @@ Gateway is an integration type, not a separate API. The same endpoints apply, ca
 ```
 https://integrations.firecrawl.dev
 ```
+
+## OpenAPI specification
+
+The endpoints below are also described as an OpenAPI 3.1 document, generated from the same definitions the API validates requests with:
+
+```
+https://integrations.firecrawl.dev/partner/v1/openapi.json
+```
+
+Use it to generate a client or to check your requests. It needs no platform key.
 
 ## Authentication
 
@@ -121,7 +132,7 @@ Until your platform is verified, volume is limited; see [Before you are verified
 
 ### Create user
 
-Provisions a Firecrawl account for one of your users, identified by email, and returns its API key.
+Provisions a Firecrawl account for one of your users, identified by their email, your own user ID, or both, and returns its API key.
 
 ```
 POST /partner/v1/accounts
@@ -129,7 +140,7 @@ POST /partner/v1/accounts
 
 #### Behavior
 
-With a **Standard** integration:
+With a **Standard** integration, the email identifies the user. Send `externalUserId` without an email only for a user who has no email to give: that account has no login address of its own, so the user cannot sign in to the Firecrawl dashboard with it.
 
 - If the user does not yet have a Firecrawl account, a new user and team are created.
 - If the user already has a Firecrawl account but no team associated with your integration, a new team associated with your integration is created.
@@ -137,8 +148,9 @@ With a **Standard** integration:
 
 With a **Gateway** integration:
 
-- Every account is created for your integration alone. A request never attaches to an existing Firecrawl account, even when the email matches one. The email is stored as the account's contact address and is not used to look accounts up.
-- Repeated calls for the same email return the same account and its API key.
+- Every account is created for your integration alone. A request never attaches to an existing Firecrawl account, even when the email matches one.
+- `externalUserId` identifies the user when you send it, so a user who changes their email keeps the same account. Without it, the email identifies the user. An email sent alongside `externalUserId` is stored as the account's contact address.
+- Repeated calls for the same user return the same account and its API key.
 
 If your integration includes promotional credits, they are applied once, when the account is first created.
 
@@ -153,9 +165,12 @@ curl -X POST "https://integrations.firecrawl.dev/partner/v1/accounts" \
 
 **Body**
 
-| Field   | Type   | Required | Description |
-|---------|--------|----------|-------------|
-| `email` | string | Yes      | The user's email address. For a Gateway integration it is stored as the account's contact address. |
+Send `email`, `externalUserId`, or both.
+
+| Field            | Type   | Required | Description |
+|------------------|--------|----------|-------------|
+| `email`          | string | One of the two | The user's email address. For a Standard integration it is the account's address and identifies the user. For a Gateway integration it is the account's contact address, and it identifies the user only when no `externalUserId` is sent. |
+| `externalUserId` | string | One of the two | Your own stable ID for the user, not empty. For a Gateway integration it identifies the user whenever it is sent. For a Standard integration it identifies the user only when no `email` is sent. |
 
 #### Response
 
@@ -181,17 +196,18 @@ For a Gateway integration the response also carries the enrollment status:
 | Field             | Type    | Description |
 |-------------------|---------|-------------|
 | `apiKey`          | string  | The Firecrawl API key for the team your integration provisioned for this user |
-| `alreadyExisted`  | boolean | `true` if your integration had already provisioned an account for this email. It says nothing about whether the email exists elsewhere in Firecrawl. |
-| `gatewayStatus`   | string  | Gateway integrations only. `enrolled` on the call that creates the account, `already_enrolled` on repeated calls for the same email. |
+| `alreadyExisted`  | boolean | `true` if your integration had already provisioned an account for this user. It says nothing about whether the email exists elsewhere in Firecrawl. |
+| `gatewayStatus`   | string  | Gateway integrations only. `enrolled` when this call records the account's Gateway enrollment, `already_enrolled` when that enrollment already exists. |
 | `notice`          | object  | Present while your platform is not verified. `code` is `partner_unverified`, `message` explains what is limited and how to request verification, `integrationId` is your integration ID and `docsUrl` links to [Before you are verified](#before-you-are-verified). |
 
 #### Errors
 
 | Status | Description |
 |--------|-------------|
-| `400`  | Bad request - `email` is missing or malformed |
+| `400`  | Bad request - neither `email` nor `externalUserId` was sent, or one is malformed or too long |
 | `401`  | Unauthorized - the platform key is incorrect or invalid |
-| `403`  | Refused - the body's `error.code` says why: `partner_account_cap_reached` (the integration is at its account limit; see [The limit error](#the-limit-error)), `partner_provisioning_email_rejected` (the address cannot be used for a Firecrawl account), `partner_account_disabled` (you [disabled](#disable-account) this user's account; it is not reactivated, so provision a different address) or `partner_integration_suspended`. See [Limits](#limits) |
+| `403`  | Refused - the body's `error.code` says why: `partner_account_cap_reached` (the integration is at its account limit; see [The limit error](#the-limit-error)), `partner_provisioning_email_rejected` (the address cannot be used for a Firecrawl account; write to [help@firecrawl.com](mailto:help@firecrawl.com)), `partner_account_disabled` (you [disabled](#disable-account) this user's account; it is not reactivated, so provision a different identity) or `partner_integration_suspended`. See [Limits](#limits) |
+| `409`  | `partner_gateway_invalid_state` - the account is in a state Gateway cannot enroll; write to [help@firecrawl.com](mailto:help@firecrawl.com) |
 | `429`  | Too many requests - `rate_limit_exceeded` (slow down and retry) or `partner_account_daily_limit_reached` (the integration created as many accounts in the last 24 hours as its account limit allows; retry later) |
 | `502`  | Firecrawl could not reach its billing provider while setting the account up - retry the request |
 | `503`  | Firecrawl could not check the rate limit - retry shortly |
@@ -236,6 +252,7 @@ curl -X POST "https://integrations.firecrawl.dev/partner/v1/api-keys/validate" \
 {
   "teamName": "Example Team",
   "email": "user@example.com",
+  "externalUserId": "user-123",
   "integration": {
     "slug": "your-integration-id",
     "type": "standard"
@@ -247,6 +264,7 @@ curl -X POST "https://integrations.firecrawl.dev/partner/v1/api-keys/validate" \
 |---------------------|--------|-------------|
 | `teamName`          | string | The name of the team associated with this API key |
 | `email`             | string | The email the account was provisioned with. For Gateway accounts this is the contact address you supplied. |
+| `externalUserId`    | string | The `externalUserId` the account was provisioned with. Present only when it was provisioned with one. |
 | `integration`       | object | The integration the key belongs to. Check it before you wire a key into a flow, so a Standard key never ends up in your Gateway flow or the other way round. |
 | `integration.slug`  | string | Your integration ID |
 | `integration.type`  | string | `standard`, `gateway` or `referral` |
@@ -303,8 +321,71 @@ curl -X POST "https://integrations.firecrawl.dev/partner/v1/api-keys/rotate" \
 
 | Status | Description |
 |--------|-------------|
+| `400`  | Bad request - the API key is malformed |
 | `401`  | Unauthorized - the platform key is incorrect or invalid |
 | `404`  | API key not identifiable - the key does not exist, was not created through your integration, or belongs to an account you [disabled](#disable-account) |
+| `500`  | Internal server error - these errors are monitored by Firecrawl |
+
+---
+
+### Get usage
+
+Returns the credits your Gateway integration paid for each of its accounts in a time range. Only Gateway integrations have usage to report.
+
+```
+GET /partner/v1/usage
+```
+
+#### Request
+
+```bash cURL
+curl "https://integrations.firecrawl.dev/partner/v1/usage?start=2026-11-01T00:00:00Z&end=2026-12-01T00:00:00Z" \
+  -H "Authorization: Bearer <platform key>"
+```
+
+**Query parameters**
+
+| Parameter | Type   | Required | Description |
+|-----------|--------|----------|-------------|
+| `start`   | string | Yes      | Start of the range, inclusive, as an ISO 8601 timestamp with a time zone |
+| `end`     | string | Yes      | End of the range, exclusive, as an ISO 8601 timestamp with a time zone. At most 93 days after `start`. |
+
+#### Response
+
+**`200 OK`**
+
+```json
+{
+  "start": "2026-11-01T00:00:00.000Z",
+  "end": "2026-12-01T00:00:00.000Z",
+  "complete": true,
+  "totalCredits": 1250,
+  "accounts": [
+    {
+      "externalUserId": "user-123",
+      "email": null,
+      "teamId": "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
+      "credits": 1250
+    }
+  ]
+}
+```
+
+| Field          | Type    | Description |
+|----------------|---------|-------------|
+| `start`, `end` | string  | The range the totals cover |
+| `complete`     | boolean | `false` while charges in the range may still arrive. It turns `true` once `end` is more than 3 hours in the past. |
+| `totalCredits` | number  | The sum of `credits` over all accounts |
+| `accounts`     | array   | One entry per account with credits in the range, most credits first. `externalUserId` and `email` are what you provisioned the account with, or `null` when you did not send one. Refunds are netted into `credits`. |
+
+#### Errors
+
+| Status | Description |
+|--------|-------------|
+| `400`  | Bad request - `start` or `end` is missing or malformed, `end` is not after `start`, or the range is longer than 93 days. `partner_usage_range_too_large` means the range holds too much usage to return at once; request a shorter range. |
+| `401`  | Unauthorized - the platform key is incorrect or invalid |
+| `404`  | `partner_usage_not_available` - the integration is not a Gateway integration |
+| `502`  | Firecrawl could not read usage from its billing provider - retry the request |
 | `500`  | Internal server error - these errors are monitored by Firecrawl |
 
 ---
@@ -319,8 +400,8 @@ POST /partner/v1/accounts/disable
 
 #### Behavior
 
-- Name the account with the same `email` you provisioned it with.
-- A disabled account is not reactivated: a later [Create user](#create-user) call for the same address returns `403` with `partner_account_disabled`. To serve that user again, provision a different address.
+- Name the account the way you provisioned it. If you sent both fields, send the one that identifies the account: `externalUserId` on a Gateway integration, `email` on a Standard integration. Sending both again also works.
+- A disabled account is not reactivated: a later [Create user](#create-user) call for the same user returns `403` with `partner_account_disabled`. To serve that user again, provision a different `email` or `externalUserId`.
 - A disabled account no longer counts toward your account limit. See [Limits](#limits).
 - Repeating the call is safe. It returns `200` with `alreadyDisabled: true` and the time of the first call, and it finishes a call that failed partway.
 
@@ -335,9 +416,10 @@ curl -X POST "https://integrations.firecrawl.dev/partner/v1/accounts/disable" \
 
 **Body**
 
-| Field   | Type   | Required | Description |
-|---------|--------|----------|-------------|
-| `email` | string | Yes      | The email address you provisioned the account with |
+| Field            | Type   | Required | Description |
+|------------------|--------|----------|-------------|
+| `email`          | string | One of the two | The email address you provisioned the account with |
+| `externalUserId` | string | One of the two | The user ID you provisioned the account with |
 
 #### Response
 
@@ -361,9 +443,9 @@ curl -X POST "https://integrations.firecrawl.dev/partner/v1/accounts/disable" \
 
 | Status | Description |
 |--------|-------------|
-| `400`  | Bad request - `email` is missing or malformed |
+| `400`  | Bad request - neither `email` nor `externalUserId` was sent, or a value is malformed |
 | `401`  | Unauthorized - the platform key is incorrect or invalid |
-| `404`  | `partner_account_not_found` - your integration did not provision an account for this address |
+| `404`  | `partner_account_not_found` - your integration did not provision an account for this `email` or `externalUserId` |
 | `500`  | `partner_account_disable_failed` - retry the request; repeating it is safe |
 
 ---
