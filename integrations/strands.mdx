@@ -1,0 +1,156 @@
+---
+title: "Firecrawl with AWS Strands Agents"
+sidebarTitle: "AWS Strands Agents"
+description: "Use Firecrawl with AWS Strands Agents to search the web, scrape pages into Markdown and crawl or map sites, through the MCP server or Python tools."
+og:title: "Firecrawl with AWS Strands Agents | Firecrawl"
+og:description: "Give AWS Strands Agents web search, page scraping, crawling and site mapping with the Firecrawl MCP server or firecrawl-py tools."
+---
+
+<Note>
+**Strands Agents docs:** [strandsagents.com/docs/user-guide/sdk/tools/mcp-tools](https://strandsagents.com/docs/user-guide/sdk/tools/mcp-tools/)
+
+Connect the Firecrawl MCP server to a Strands agent, or wrap the Firecrawl Python SDK in Strands tools
+</Note>
+
+## Overview
+
+[Strands Agents](https://strandsagents.com) is an open-source agent SDK from AWS. With Firecrawl, a Strands agent can search the web, read any page as clean Markdown, crawl a site or list its URLs. There are two ways to add it:
+
+- **Firecrawl MCP server:** one `MCPClient` gives the agent every Firecrawl tool, including Parse, Interact and [Firecrawl Alexandria](https://alexandria.firecrawl.dev/), our library of data providers for company filings, research papers and more.
+- **Python tools:** four `@tool` functions built on `firecrawl-py`, for when you want to choose exactly which tools the agent gets and what each one returns.
+
+## Before you start
+
+1. Get an API key from your [Firecrawl dashboard](https://www.firecrawl.dev/app/api-keys) and set it as `FIRECRAWL_API_KEY`
+2. Set up a model provider for Strands. Amazon Bedrock is the default, and the [model providers guide](https://strandsagents.com/docs/user-guide/sdk/model-providers/) covers Anthropic, OpenAI, Ollama and others
+
+## Option 1: Firecrawl MCP server
+
+1. Install Strands Agents:
+
+```bash
+pip install strands-agents
+```
+
+2. Point an `MCPClient` at the Firecrawl MCP server and pass it to the agent:
+
+```python
+import os
+
+from strands import Agent
+from strands.tools.mcp import MCPClient
+
+firecrawl_mcp = MCPClient(
+    url="https://mcp.firecrawl.dev/v2/mcp",
+    headers={"Authorization": f"Bearer {os.environ['FIRECRAWL_API_KEY']}"},
+)
+
+agent = Agent(tools=[firecrawl_mcp])
+agent("Search the web for the Strands Agents MCP docs and list the top three results.")
+```
+
+Strands opens the connection on the agent's first run and loads the Firecrawl tools for Search, Scrape, Parse, Crawl, Map and Interact, plus the Firecrawl Alexandria tools. See [MCP server tools](/mcp-server/tools) for the full list.
+
+To give the agent only some of the tools, add `tool_filters`:
+
+```python
+firecrawl_mcp = MCPClient(
+    url="https://mcp.firecrawl.dev/v2/mcp",
+    headers={"Authorization": f"Bearer {os.environ['FIRECRAWL_API_KEY']}"},
+    tool_filters={"allowed": ["firecrawl_search", "firecrawl_scrape", "firecrawl_map"]},
+)
+```
+
+## Option 2: Python tools with firecrawl-py
+
+1. Install Strands Agents and the [Firecrawl Python SDK](/sdks/python):
+
+```bash
+pip install strands-agents firecrawl-py
+```
+
+2. Wrap the Firecrawl calls you need in Strands `@tool` functions and pass them to the agent:
+
+```python
+import os
+
+from firecrawl import Firecrawl
+from firecrawl.v2.types import ScrapeOptions
+from strands import Agent, tool
+
+firecrawl = Firecrawl(api_key=os.environ["FIRECRAWL_API_KEY"])
+
+
+@tool
+def firecrawl_search(query: str, limit: int = 5) -> str:
+    """Search the web and return the title, URL and description of each result.
+
+    Args:
+        query: The search query, for example "strands agents mcp".
+        limit: Maximum number of results. Defaults to 5.
+    """
+    results = firecrawl.search(query, limit=limit)
+    return results.model_dump_json(exclude_none=True)
+
+
+@tool
+def firecrawl_scrape(url: str) -> str:
+    """Scrape one page and return its main content as Markdown.
+
+    Args:
+        url: The page to scrape.
+    """
+    page = firecrawl.scrape(url, formats=["markdown"], only_main_content=True)
+    return page.markdown or ""
+
+
+@tool
+def firecrawl_crawl(url: str, limit: int = 5) -> str:
+    """Crawl a site and return every page it reaches as Markdown.
+
+    Each page uses Firecrawl credits, so keep the limit small.
+
+    Args:
+        url: The start URL, for example "https://docs.firecrawl.dev".
+        limit: Maximum number of pages to crawl. Defaults to 5.
+    """
+    job = firecrawl.crawl(
+        url,
+        limit=limit,
+        scrape_options=ScrapeOptions(formats=["markdown"], only_main_content=True),
+    )
+    return "\n\n".join(f"# {page.metadata.url}\n\n{page.markdown}" for page in job.data)
+
+
+@tool
+def firecrawl_map(url: str, search: str | None = None, limit: int = 100) -> str:
+    """List the URLs on a site without scraping them.
+
+    Args:
+        url: The site to map, for example "https://docs.firecrawl.dev".
+        search: Optional text to rank the URLs by relevance, for example "pricing".
+        limit: Maximum number of URLs to return. Defaults to 100.
+    """
+    site_map = firecrawl.map(url, search=search, limit=limit)
+    return "\n".join(link.url for link in site_map.links)
+
+
+agent = Agent(tools=[firecrawl_search, firecrawl_scrape, firecrawl_crawl, firecrawl_map])
+agent("Map https://docs.firecrawl.dev and list the pages about the MCP server.")
+```
+
+| Tool | What it does |
+|------|--------------|
+| `firecrawl_search` | Searches the web and returns the title, URL and description of each result |
+| `firecrawl_scrape` | Returns the main content of one page as Markdown |
+| `firecrawl_crawl` | Crawls a site and returns every page it reaches as Markdown |
+| `firecrawl_map` | Lists the URLs on a site without scraping them |
+
+Strands reads each docstring as the tool description the model sees, so keep it specific. To expose more options, add them as arguments and pass them through to Firecrawl [/search](/api-reference/endpoint/search), [/scrape](/api-reference/endpoint/scrape), [/crawl](/api-reference/endpoint/crawl-post) or [/map](/api-reference/endpoint/map). Every crawled page uses Firecrawl credits, which is why `firecrawl_crawl` defaults to 5 pages.
+
+## Resources
+
+- [Strands Agents MCP tools](https://strandsagents.com/docs/user-guide/sdk/tools/mcp-tools/)
+- [Strands Agents custom tools](https://strandsagents.com/docs/user-guide/sdk/tools/custom-tools/)
+- [Firecrawl MCP server](/mcp-server)
+- [Firecrawl Python SDK](/sdks/python)
