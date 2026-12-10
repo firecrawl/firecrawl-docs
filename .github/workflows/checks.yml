@@ -75,3 +75,37 @@ jobs:
 
       - name: Lint the v2 spec with Redocly
         run: npx --yes @redocly/cli@2.66.0 lint api-reference/v2-openapi.json
+
+  changed-pages:
+    name: Changed pages - links, samples and style
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the pull request branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+
+      - name: Set up Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Install TypeScript and Vale
+        env:
+          VALE_VERSION: '3.13.0'
+          VALE_SHA256: '4378ee4bc7c2493760826270e55d5569cda35d7c89582e9fdc3070e2a1089193'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" --no-save --no-audit --no-fund typescript@5.9.3
+          echo "TS_ROOT=$RUNNER_TEMP/tools" >>"$GITHUB_ENV"
+          curl -fsSL -o "$RUNNER_TEMP/vale.tar.gz" "https://github.com/errata-ai/vale/releases/download/v${VALE_VERSION}/vale_${VALE_VERSION}_Linux_64-bit.tar.gz"
+          echo "${VALE_SHA256}  $RUNNER_TEMP/vale.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/vale.tar.gz" -C "$RUNNER_TEMP/bin" vale
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+
+      # On a pull request, HEAD is the merge commit and HEAD^1 the base tip.
+      - name: Check the pages this pull request adds or edits
+        run: |
+          git diff --name-only --diff-filter=AMR HEAD^1 HEAD >"$RUNNER_TEMP/changed-files"
+          xargs -r node scripts/check-changed-pages.mjs <"$RUNNER_TEMP/changed-files"
