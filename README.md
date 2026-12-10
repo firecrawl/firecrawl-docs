@@ -50,6 +50,12 @@ When contributing, please follow these guidelines:
 - Use proper formatting and adhere to the existing document structure.
 - Test your changes locally before submitting a pull request.
 
+## Page review dates
+
+The most visited pages carry a `last-reviewed` date in their frontmatter, for example `last-reviewed: "2026-12-07"`. It records when someone last checked the whole page against the product: parameters, defaults, examples and links. It is not shown on the page. Mintlify's own last-modified date tracks commits, so a typo fix moves it even when nobody checked the content.
+
+Update `last-reviewed` to the current date when you have verified a page end to end, not for every edit. The first values were set from each page's last commit on 2026-12-10.
+
 ## Contact
 
 If you have any questions or need further assistance, please reach out to us at [help@firecrawl.dev](mailto:help@firecrawl.dev).
