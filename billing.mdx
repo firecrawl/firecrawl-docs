@@ -50,9 +50,7 @@ Certain scrape options add credits on top of the base cost per page:
 
 These modifiers stack. For example, scraping a page with both JSON format and Zero Data Retention costs **1 + 4 + 1 = 6 credits** per page, and JSON format with PII redaction costs **1 + 4 + 4 = 9 credits**. These same modifiers apply to the Crawl and Search endpoints since they use scrape internally for each page.
 
-Requests to `x.com` and other X/Twitter URLs use the Grok API and have separate pricing. See [X (x.com) billing](#x-x-com-billing) at the bottom of this page.
-
-LinkedIn profile and company pages are answered by third-party data providers and priced by them. See [Provider-routed URLs](#provider-routed-urls) at the bottom of this page.
+Provider-routed URLs (LinkedIn, Instagram, TikTok video pages, and X/Twitter) are answered by third-party data providers and priced at provider rates in place of the 1-credit scrape base across `/scrape`, `/batch/scrape`, and `/search` with `scrapeOptions`. See [Provider-routed URLs](#provider-routed-urls) and [X (x.com) billing](#x-x-com-billing) at the bottom of this page.
 
 ### When credits are charged
 
@@ -265,37 +263,49 @@ Firecrawl supports two types of coupons:
 
 ## Provider-routed URLs
 
-A scrape of a LinkedIn person profile or company page is answered by the third-party data providers your org chose in the enrichment settings (see [Provider-routed URLs](/features/scrape#provider-routed-urls)). It costs the credits those providers charged, in place of the 1-credit scrape base.
+Supported provider-routed URLs are answered by third-party data providers across `/scrape`, `/batch/scrape`, and `/search` with `scrapeOptions` (see [Provider-routed URLs](/features/scrape#provider-routed-urls)). They run automatically by default and cost the credits those providers charge in place of the 1-credit scrape base.
+
+### LinkedIn profiles and company pages
+
+Teams with no saved enrichment configuration use the default provider order automatically (Data Legion, then FullEnrich, EnrichLayer, and HarvestAPI). You can customize or disable this order in your dashboard's enrichment settings.
 
 | Provider | Capability | Person profile (`linkedin.com/in/…`) | Company page (`linkedin.com/company/…`) |
 |----------|------------|--------------------------------------|------------------------------------------|
-| Apollo | `people/match`, `companies/enrich` | 30 credits | 30 credits |
-| Data Legion (base) | `people/enrich-base-no-contact`, `companies/enrich-base` | 10 credits | 10 credits |
+| Data Legion (base) | `people/enrich-base-no-contact`, `companies/enrich-base` | 5 credits | 10 credits |
 | Data Legion (premium) | `people/enrich-premium-no-contact`, `companies/enrich-premium` | 40 credits | 40 credits |
-| FullEnrich | `people/lookup`, `companies/lookup` | 5 credits | 5 credits |
+| FullEnrich | `people/lookup`, `companies/lookup` | 10 credits | 10 credits |
+| Apollo | `people/match`, `companies/enrich` | 11 credits | 11 credits |
 
-- Providers run in your saved order, and the first one that returns a record ends the run. The request costs the sum of what each step charged, shown in `metadata.provider.creditsCost` and broken down in `metadata.provider.steps`.
-- A provider with no record for the URL charges nothing, so a request normally costs the price of the provider that matched. For example, with Data Legion (base) first and Apollo second, a profile Data Legion has costs 10 credits, and one only Apollo has costs 30. When no provider has a record, the request fails with `THIRD_PARTY_DATA_NOT_FOUND` and costs nothing.
-- Format surcharges still apply. A `json` scrape of a profile that Apollo serves costs 30 + 4 = 34 credits. `zeroDataRetention`, `lockdown` and `redactPII` can't be used on these URLs, so their surcharges never apply.
+### Other provider-routed social URLs
+
+| Site / URL pattern | Typical cost | Notes |
+|--------------------|--------------|-------|
+| LinkedIn posts & Pulse articles (`linkedin.com/posts/…`, `/feed/update/…`, `/pulse/…`) | 2 credits | Up to 4 credits when served by fallback provider |
+| Instagram profiles (`instagram.com/<handle>`) | 8 credits | Up to 50 credits if the primary provider misses and fallback serves the profile |
+| Instagram posts & reels (`instagram.com/p/…`, `/reel/…`) | 10 credits | Caption, author, and engagement metadata |
+| TikTok videos (`tiktok.com/@<handle>/video/<id>`) | 10–30 credits | 10 credits for video metadata, plus 20 credits when a speech transcript is returned |
+| X / Twitter posts & profiles (`x.com`, `twitter.com`) | 5 credits | See [X (x.com) billing](#x-xcom-billing) below |
+
+- Providers run in order, and the first one that returns a record ends the run. The request costs the sum of what each step charged, shown in `metadata.provider.creditsCost` and broken down in `metadata.provider.steps`.
+- Providers with no record for the URL normally charge nothing, so a request usually costs the price of the provider that matched. When no provider has a record, the request fails with `THIRD_PARTY_DATA_NOT_FOUND` and costs nothing.
+- Format surcharges still apply (for example, `json` adds 4 credits on top of the provider cost). `zeroDataRetention`, `lockdown`, and `redactPII` can't be used on these URLs, so their surcharges never apply.
+- On `/search` with `scrapeOptions`, provider routing applies even when `sources: ["web"]` is set. Use `excludeDomains` if you want to exclude these domains from search results and stay on standard scraping rates.
 - Every request is charged. `x-request-id` doesn't replay URL scrapes.
 
-The enrichment settings in the dashboard show the capability and price each provider uses for your team.
+The enrichment settings in the dashboard show the capability and price each LinkedIn enrichment provider uses for your team.
 
 ## X (x.com) billing
 
-Firecrawl uses the official **Grok API** from [xAI](https://x.ai/) to provide AI-powered summarization, structured extraction, and real-time access to public X content. Requests to `x.com`, `twitter.com`, and `mobile.twitter.com` profile and post URLs are handled through Grok's authorized internal tools (`x_search`, thread fetch, and web search restricted to x.com) rather than traditional web scraping.
+Requests to public `x.com`, `twitter.com`, and `mobile.twitter.com` post and profile URLs are served through Firecrawl's inference-backed X provider (powered by xAI's authorized search tools) rather than traditional web scraping.
 
 ### Credit costs
 
-| Component | Credit Cost | Description |
-|-----------|------------|-------------|
-| **Base cost** | 1 credit / request | Standard scrape request processing |
-| **Grok X Query** | +29 credits / request | Grok API usage (tokens + tool calls) for X content |
+| Request type | Credit Cost | Description |
+|--------------|------------|-------------|
+| **X post or profile lookup** | 5 credits / request | Replaces the 1-credit scrape base for supported `x.com` / `twitter.com` post and profile URLs |
 
-For example, processing a typical post or thread request costs **30 credits** (`1` base + `29` Grok X Query) and returns Grok-generated structured data, thread context, and summaries. If JSON format (LLM extraction) is also enabled, the total is **34 credits** per request.
-
-This method complies with X's published interfaces via xAI's partnership and provides higher-quality, reasoned output instead of raw page scraping.
+Format surcharges still apply on top of the 5-credit provider cost (for example, adding `json` extraction totals **9 credits**).
 
 <Note>
-**Capabilities differ from standard scraping.** Grok returns AI-processed results, which may include summaries, key metrics, thread context, and more. For raw structured data at scale, use the [official X Enterprise API](https://developer.x.com/).
+**Capabilities differ from standard scraping.** Public X lookups return structured, citation-backed post or profile data rather than raw HTML. For raw high-volume stream access, use the [official X Enterprise API](https://developer.x.com/).
 </Note>

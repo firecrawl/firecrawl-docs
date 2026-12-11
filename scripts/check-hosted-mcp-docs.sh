@@ -10,7 +10,6 @@ local_page="mcp-server/local.mdx"
 rate_limits="rate-limits.mdx"
 ai_onboarding="ai-onboarding.mdx"
 selector="snippets/shared/agent-first-onboarding.jsx"
-reviewed_mcp_version="3.23.7"
 
 require() {
   file="$1"
@@ -125,7 +124,7 @@ forbid "$human_page" 'cta="Go to For Agents"'
 require "$human_page" "https://www.firecrawl.dev/app/settings?tab=mcp"
 require "$human_page" "https://chatgpt.com/plugins?q=firecrawl"
 require "$human_page" "https://claude.ai/directory/connectors/firecrawl"
-require "$human_page" "## ChatGPT and Claude"
+require "$human_page" "## Official plugins {#chatgpt-and-claude}"
 require "$human_page" "/images/agent-clients/chatgpt.svg"
 require "$human_page" "/images/agent-clients/claude-ai.svg"
 forbid "$human_page" 'icon="sparkles"'
@@ -272,7 +271,7 @@ require "$tools_page" '`firecrawl_crawl` normally starts a crawl and polls it to
 require "$tools_page" '`firecrawl_agent` is asynchronous'
 require "$tools_page" 'If the configured URL is `/v2/mcp-oauth`, sign in again through the client.'
 require "$local_page" "Node.js 22 or newer"
-require "$local_page" "npx -y firecrawl-mcp@${reviewed_mcp_version}"
+require "$local_page" "npx -y firecrawl-mcp@latest"
 require "$local_page" "start with [Get Started](/mcp-server)"
 
 # Keyless stays the fixed three-tool hosted surface everywhere it is presented.
@@ -334,17 +333,16 @@ if [ -n "$raw_key_paths" ]; then
   exit 1
 fi
 
-versioned_mcp_docs="$(printf '%s\n' "$english_docs" | grep -E '^(mcp-server/local\.mdx|developer-guides/llm-sdks-and-frameworks/google-adk\.mdx|quickstarts/(amp|antigravity|claude-code|codex-cli|cursor|gemini-cli|grok-build|opencode|windsurf)\.mdx)$' || true)"
-wrong_mcp_versions="$(printf '%s\n' "$versioned_mcp_docs" | xargs grep -nE 'firecrawl-mcp@[0-9]+\.[0-9]+\.[0-9]+' 2>/dev/null | grep -v "firecrawl-mcp@${reviewed_mcp_version}" || true)"
-if [ -n "$wrong_mcp_versions" ]; then
-  echo "English docs contain an unreviewed firecrawl-mcp version:" >&2
-  echo "$wrong_mcp_versions" >&2
+pinned_mcp_versions="$(printf '%s\n' "$english_docs" | xargs grep -nE 'firecrawl-mcp@[0-9]' 2>/dev/null || true)"
+if [ -n "$pinned_mcp_versions" ]; then
+  echo "English docs must launch firecrawl-mcp@latest, not a pinned version:" >&2
+  echo "$pinned_mcp_versions" >&2
   exit 1
 fi
 
-bare_mcp_npx="$(printf '%s\n' "$english_docs" | xargs grep -nE 'npx[[:space:]]+-y[[:space:]]+firecrawl-mcp($|[^@])' 2>/dev/null || true)"
+bare_mcp_npx="$(printf '%s\n' "$english_docs" | xargs grep -nE 'npx[[:space:]]+-y[[:space:]]+firecrawl-mcp($|[^@])|"-y",[[:space:]]*"firecrawl-mcp"' 2>/dev/null || true)"
 if [ -n "$bare_mcp_npx" ]; then
-  echo "English docs must pin npx firecrawl-mcp examples:" >&2
+  echo "English docs must launch firecrawl-mcp@latest, not the bare package name:" >&2
   echo "$bare_mcp_npx" >&2
   exit 1
 fi

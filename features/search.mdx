@@ -123,16 +123,14 @@ See [Alexandria](/features/alexandria) for the full workflow and [Find Tools](/f
 
 Filter search results by specific categories using the `categories` parameter:
 
-- `research`: Restrict web search to academic and research websites (arxiv.org, nature.com, pubmed.ncbi.nlm.nih.gov, and similar). Changes on 2026-11-16 to search the [Research Index](/features/research) and return paper records, see the warning below
+- `research`: Restrict web search to academic and research websites (arxiv.org, nature.com, pubmed.ncbi.nlm.nih.gov, and similar). Results are web pages, returned in `data.web`. For paper records, use [`GET /search/research/papers`](/api-reference/endpoint/research-search-papers)
 - `pdf`: Search for PDFs
 - `developer`: Search the [Developer Index](/features/developer) — issues, merged pull requests, and READMEs from public code repositories, alongside curated documentation sites
 - `gov`: Search the [Firecrawl Government Index](/features/gov) — statutes, regulations, codes, court opinions, and other government publications
 
-<Warning>
-**The `research` category changes on 2026-11-16.** It will search the [Research Index](/features/research) (PubMed, bioRxiv, medRxiv, arXiv) instead of filtering web results to 14 academic websites. Results will move from `data.web` to `data.research` and come back as paper records: `paperId`, `primaryId`, `ids`, `title`, `abstract`, `score`. Until then every response that uses it carries a `warnings` entry.
-
-If you want paper records, update your parsing before that date or call [`GET /search/research/papers`](/api-reference/endpoint/research-search-papers) today. If you want web pages from academic sites, switch to [`includeDomains`](#domain-filters).
-</Warning>
+<Note>
+**The `github` category was removed.** Requests that include it return a `400` error. Use `developer` to search GitHub issues, pull requests, and READMEs, or `includeDomains: ["github.com"]` to keep web results from github.com.
+</Note>
 
 ### Research Category Search
 
@@ -433,7 +431,7 @@ Firecrawl's search API supports various parameters to customize your search:
 
 ### Time-Based Search
 
-Use the `tbs` parameter to filter results by time. Note that `tbs` only applies to `web` source results — it does not filter `news` or `images` results. If you need time-filtered news, consider using a `web` source with the `site:` operator to target specific news domains.
+Use the `tbs` parameter to filter results by time. `tbs` applies to both `web` and `news` source results.
 
 <CodeGroup>
 
@@ -570,7 +568,9 @@ curl -X POST https://api.firecrawl.dev/v2/search \
 
 ## Zero Data Retention (ZDR)
 
-For teams with strict data handling requirements, Firecrawl offers Zero Data Retention (ZDR) options for the `/search` endpoint via the `enterprise` parameter. ZDR search is available on Enterprise plans — visit [firecrawl.dev/enterprise](https://www.firecrawl.dev/enterprise) to get started.
+Zero Data Retention (ZDR) covers searches as well as scrapes. With ZDR search, Firecrawl doesn't store your queries or results. You choose a mode with the `enterprise` parameter on the `/search` endpoint.
+
+ZDR search is available on Enterprise plans and must be enabled for your team. Visit [firecrawl.dev/enterprise](https://www.firecrawl.dev/enterprise) to get started. Once it is enabled, pass `enterprise: ["zdr"]` or `enterprise: ["anon"]` on each request. If your team has ZDR search turned on for every request, Firecrawl applies it automatically and you don't need the parameter. A request that sets `enterprise` to `zdr` or `anon` without ZDR search enabled for the team returns a 403.
 
 <Note>
 This is separate from the `zeroDataRetention` scrape option, which controls ZDR for scraping operations. See [Scrape ZDR](/features/scrape#zero-data-retention-zdr) for details. The `enterprise` parameter only applies to the search portion of the request.
@@ -630,18 +630,78 @@ curl -X POST https://api.firecrawl.dev/v2/search \
   }'
 ```
 
+## Search Enrichment
+
+When a search query matches structured entities or verticals (such as a person, company, stock, open jobs, or research paper), Firecrawl can attach supplemental structured records in `data.additionalResults` alongside standard `data.web` results.
+
+- **No extra credits**: Search enrichment runs at standard `/v2/search` pricing with 0 additional credits.
+- **Zero added latency**: Enrichment runs alongside web search and never delays standard search results.
+- **Additive response**: `data.web` is left unchanged, and `data.additionalResults` is omitted when no supplemental records apply.
+- **Default behavior**: Enabled by default on standard plans; disabled by default for Enterprise plans, Zero Data Retention (`enterprise: ["zdr"]` or `["anon"]`), and restricted team configurations.
+
+Use the `enrichment` boolean parameter to control enrichment on a per-request basis:
+
+```bash cURL
+curl -X POST https://api.firecrawl.dev/v2/search \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer fc-YOUR_API_KEY" \
+  -d '{
+    "query": "Example Corp headquarters",
+    "limit": 5,
+    "enrichment": true
+  }'
+```
+
+Set `"enrichment": false` to disable supplemental enrichment on any request. On Enterprise or subprocessor-restricted configurations, passing `"enrichment": true` restricts enrichment to first-party indexes only, and ZDR requests never run third-party enrichment.
+
+### Enrichment Response Format
+
+When enrichment attaches supplemental records, they appear in `data.additionalResults` next to `data.web`:
+
+```json
+{
+  "success": true,
+  "data": {
+    "web": [
+      {
+        "url": "https://example.com",
+        "title": "Example Corp",
+        "description": "Official homepage for Example Corp."
+      }
+    ],
+    "additionalResults": [
+      {
+        "type": "company",
+        "url": "https://example.com",
+        "title": "Example Corp",
+        "summary": "Software company founded in 2018, headquartered in San Francisco.",
+        "asOf": "2026-01-15",
+        "data": {
+          "name": "Example Corp",
+          "domain": "example.com",
+          "industry": "Software",
+          "headquarters": "San Francisco, CA"
+        }
+      }
+    ]
+  }
+}
+```
+
 ## Cost Implications
 
-The cost of a search is 2 credits per 10 results, rounded up (1–10 results = 2 credits, 11–20 = 4 credits, and so on). Searches with the `gov` category add no search credits. If scraping options are enabled, the standard scraping costs apply to each search result:
+The cost of a search is 2 credits per 10 results, rounded up (1–10 results = 2 credits, 11–20 = 4 credits, and so on). Searches with the `gov` category and supplemental `data.additionalResults` enrichment add no search credits. If scraping options are enabled, the standard scraping costs apply to each search result:
 
 - **Basic scrape**: 1 credit per webpage
 - **PDF parsing**: 1 credit per PDF page
 - **JSON mode**: 4 additional credits per webpage
+- **Provider-routed URLs**: results on supported provider-routed domains (such as LinkedIn, Instagram, TikTok video pages, and X/Twitter) are served by third-party data providers and billed at the provider's credit rate in place of the 1-credit scrape base, regardless of `sources` (including `sources: ["web"]`). See [Provider-routed URLs](/billing#provider-routed-urls) for current rates.
 
 To help control costs:
 
 - Set `parsers: []` if PDF parsing isn’t required
 - Limit the number of search results with the `limit` parameter
+- Pass domains in `excludeDomains` (for example `["linkedin.com", "instagram.com", "tiktok.com", "x.com", "twitter.com"]`) to omit provider-routed sites and stay on standard scraping rates
 
 ## Advanced Scraping Options
 

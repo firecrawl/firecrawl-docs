@@ -4,7 +4,7 @@ Welcome to the Firecrawl documentation repository! This repo contains the source
 
 ## About Firecrawl
 
-Firecrawl is the web data API for AI agents. Search, scrape, parse, and interact with the live web — turn any source into clean Markdown or structured data your agents can ship with.
+Firecrawl is the knowledge infrastructure to make your agents smarter. It connects your agents to the web, and to Alexandria, our library of everything else. On the web, your agent can search, read any page and act on it. In Alexandria, it calls data providers for company filings, court records, research papers and more, and gets the answer from the source. It's one account and one key, and it works in the tools you already use.
 
 ## Getting Started
 
@@ -49,6 +49,16 @@ When contributing, please follow these guidelines:
 - Keep the documentation clear, concise, and easy to understand.
 - Use proper formatting and adhere to the existing document structure.
 - Test your changes locally before submitting a pull request.
+
+## Pull request checks
+
+Every pull request runs `scripts/check-changed-pages.mjs` on the English pages it adds or edits. It checks internal and external links, parses the Python, JavaScript, TypeScript, JSON and shell samples, and applies the Vale rules in `.vale/`. Run it locally with the paths you changed:
+
+```bash
+node scripts/check-changed-pages.mjs features/scrape.mdx
+```
+
+Install `typescript` to parse JavaScript and TypeScript samples, and `vale` to run the style rules; the script skips each one when it is missing. A sample that is deliberately partial can opt out with `{/* check-samples: skip */}` on the line directly above its code fence.
 
 ## Contact
 

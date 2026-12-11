@@ -158,7 +158,7 @@ You can now choose what formats you want your output in. You can specify multipl
 - Branding (`branding`) - extract brand identity and design system
 - Product (`product`) - extract a structured product (title, price, availability, variants) from product pages
 - Audio (`audio`) - extract MP3 audio from supported video URLs, e.g. YouTube (returns a signed GCS URL, expires after 1 hour)
-- Video (`video`) - extract best-quality video from supported video URLs, e.g. YouTube (returns a signed GCS URL, expires after 1 hour)
+- Video (`video`) - extract video from supported video URLs, e.g. YouTube, at best quality or capped with `maxResolution` (returns a signed GCS URL, expires after 1 hour)
 - Query (`query`, with `prompt` and optional `mode`) - ask a natural-language question about the page; the answer is returned in the `answer` field
 
 Output keys will match the format you choose.
@@ -233,15 +233,16 @@ The branding format returns a comprehensive `BrandingProfile` object with the fo
 
 ### Branding Profile Structure
 
-The `branding` object contains the following properties:
+The `branding` object sits at `data.branding` in the response and contains the following properties:
 
+- `brandName`: The site or brand name
 - `colorScheme`: The detected color scheme (`"light"` or `"dark"`)
-- `logo`: URL of the primary logo
+- `logo`: URL of the primary logo. This can be a `data:` URI when the logo is an inline SVG.
 - `colors`: Object containing brand colors:
   - `primary`, `secondary`, `accent`: Main brand colors
   - `background`, `textPrimary`, `textSecondary`: UI colors
   - `link`, `success`, `warning`, `error`: Semantic colors
-- `fonts`: Array of font families used on the page
+- `fonts`: Array of font objects, each with a `family` and, when detected, a `role` (for example `body` or `heading`)
 - `typography`: Detailed typography information:
   - `fontFamilies`: Primary, heading, and code font families
   - `fontSizes`: Size definitions for headings and body text
@@ -255,10 +256,12 @@ The `branding` object contains the following properties:
   - `buttonPrimary`, `buttonSecondary`: Button styles
   - `input`: Input field styles
 - `icons`: Icon style information
-- `images`: Brand images (logo, favicon, og:image)
+- `images`: Brand images (`logo`, `favicon`, `ogImage`), plus `logoHref` and `logoAlt` when the logo is a link or has alt text
 - `animations`: Animation and transition settings
 - `layout`: Layout configuration (grid, header/footer heights)
 - `personality`: Brand personality traits (tone, energy, target audience)
+
+Every property is optional and appears only when it was detected. Check `success` and `data.metadata.statusCode` before reading `branding`: a failed or blocked fetch returns no `branding`, or branding for an error page, rather than the site's brand.
 
 ### Combining with other formats
 
@@ -305,6 +308,9 @@ The `product` object contains the following properties:
 - `description`: The product description (optional)
 - `variants`: Array of product variants. Pricing, availability, and images live on each variant — a single-SKU product still returns exactly one variant carrying these. Each variant has:
   - `id`, `sku`, `title`: variant identifiers and label (all optional)
+  - `gtin`: the variant's Global Trade Item Number (GTIN-8, 12, 13 or 14), when the page publishes one (optional)
+  - `mpn`: the manufacturer part number, when the page publishes one (optional)
+  - `condition`: one of `"new"`, `"used"`, `"refurbished"` or `"damaged"`, when the page states it (optional)
   - `values`: a map of option name to value, e.g. `{ "color": "Charcoal" }` (optional)
   - `price`: the current price object (optional):
     - `amount`: The numeric price value
@@ -313,9 +319,24 @@ The `product` object contains the following properties:
   - `sale`: present only when the variant is discounted (optional). Contains:
     - `originalPrice`: The original (pre-discount) price, same shape as `price`
   - `availability`: availability information, always present on a variant:
-    - `inStock`: Whether the variant is in stock
+    - `inStock`: `true` when the page says the variant is in stock, `false` when it says it is out of stock, and `null` when the page doesn't state stock
     - `text`: The raw availability text from the page (optional)
   - `images`: array of variant images, each with a `url` and optional `alt` text (optional)
+
+<Note>
+  Treat `inStock: null` as unknown, not as out of stock. SDK versions older than the ones below keep receiving `true` or `false` for unknown stock, as they did before, so existing code keeps working. Upgrade to receive `null`:
+
+  - Python `firecrawl-py` 4.59.0
+  - JavaScript `@mendable/firecrawl-js` 4.57.0
+  - Java `firecrawl-java` 1.19.0
+  - Go 1.17.0
+  - Rust 2.22.0
+  - Ruby `firecrawl-sdk` 1.18.0
+  - PHP `firecrawl/firecrawl-sdk` 1.17.0
+  - .NET 1.16.0
+
+  Other requests, such as raw HTTP calls, receive `null`. A tool built on one of these SDKs follows that SDK's version.
+</Note>
 
 ### How product extraction works
 
@@ -372,6 +393,21 @@ The `video` format extracts best-quality video from supported websites (e.g. You
 <ScrapeVideoCURL />
 
 </CodeGroup>
+
+### Capping the resolution
+
+By default the `video` format returns the best quality available. To get a smaller file, pass the format as an object with `maxResolution`:
+
+```json
+{
+  "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+  "formats": [{ "type": "video", "maxResolution": "480p" }]
+}
+```
+
+`maxResolution` takes one of these presets: `144p`, `240p`, `360p`, `480p`, `720p`, `1080p`, `1440p` or `2160p`. Any other value returns a `400` error. Firecrawl downloads the highest rendition at or below the cap. If the video has no rendition at or below the cap, you get the smallest rendition available instead. The cost is the same 5 credits per page with or without a cap.
+
+In the SDKs, pass `{ type: "video", maxResolution: "480p" }` in Node, or `VideoFormat(max_resolution="480p")` (or `{"type": "video", "max_resolution": "480p"}`) in Python.
 
 <span id="question-format" />
 
@@ -497,9 +533,10 @@ For more details about supported locations, refer to the [Proxies documentation]
 To make requests faster, Firecrawl serves results from cache by default when a recent copy is available.
 
 - **Default freshness window**: `maxAge = 172800000` ms (2 days). If a cached page is newer than this, it’s returned instantly; otherwise, the page is scraped and then cached.
+- **Soft maximum**: `maxAge` is capped at `604800000` ms (7 days). Values above 7 days are silently coerced to 7 days rather than failing the request, except in [lockdown mode](/features/lockdown).
 - **Performance**: This can speed up scrapes by up to 5x when data doesn’t need to be ultra-fresh.
 - **Always fetch fresh**: Set `maxAge` to `0`. Note that this bypasses the cache entirely, so every request goes through the full scraping pipeline, meaning that the request will take longer to complete and is more likely to fail. Use a non-zero `maxAge` if freshness on every request is not critical.
-- **Avoid storing**: Set `storeInCache` to `false` if you don’t want Firecrawl to cache/store results for this request.
+- **Skip caching**: Set `storeInCache` to `false` to keep the result of this request out of the cache, so it is never served to later requests. The request and its result still appear in your [activity logs](https://www.firecrawl.dev/app/logs). To keep page content from being stored at all, use [Zero Data Retention](#zero-data-retention-zdr).
 - **Cache-only lookup**: Set `minAge` to perform a cache-only lookup without triggering a fresh scrape. The value is in milliseconds and specifies the minimum age the cached data must be. If no cached data is found, a `404` with error code `SCRAPE_NO_CACHED_DATA` is returned. Set `minAge` to `1` to accept any cached data regardless of age.
 - **Change tracking**: Requests that include `changeTracking` bypass the cache, so `maxAge` is ignored.
 - **Credits**: Cached results still cost 1 credit per page. Caching improves speed, not credit usage.
@@ -629,15 +666,24 @@ To find tools for the page that you scrape, add `domainTools: true` to an ordina
 
 ## Provider-routed URLs
 
-Firecrawl doesn't scrape LinkedIn. Instead, a scrape of a LinkedIn person profile (`linkedin.com/in/<handle>`) or company page (`linkedin.com/company/<slug>`) is answered by third-party data providers. Country and mobile subdomains such as `uk.linkedin.com` and `m.linkedin.com` route the same way. The response is an ordinary scrape document: `markdown` holds the provider's record, and [`data.metadata.provider`](#response-metadata-and-status-codes) names the provider that served it. Batch scrape routes these URLs the same way.
+Some URLs are answered by licensed third-party data providers instead of direct web scraping across `/scrape`, `/batch/scrape`, and `/search` with `scrapeOptions`:
 
-- **Setup**: an org admin turns on enrichment and chooses providers, in order, in the dashboard's enrichment settings. Some providers also need their terms accepted first ([`THIRD_PARTY_DATA_TERMS_REQUIRED`](/api-reference/errors)).
-- **First match wins**: providers are tried in the saved order. The first one that returns a record answers the request, and the rest don't run. A provider with no record for the URL passes to the next one. When none has a record, the request fails with `THIRD_PARTY_DATA_NOT_FOUND` (404).
-- **Only the page itself**: a profile or company root page is served, not the pages under it. A company's `/company/<slug>/about` page is served as the company record. Other sub-pages such as `/in/<handle>/details/experience` or `/company/<slug>/jobs` fail with `THIRD_PARTY_DATA_UNSUPPORTED_URL` (400).
-- **Options that turn routing off**: these URLs can't be served with `actions`, `profile`, `minAge`, `zeroDataRetention`, `lockdown`, `redactPII`, or any format other than `markdown`, `html`, `rawHtml`, `links`, `images`, `json`, `summary`, `question`, `highlights` and `query`. Such a request fails with `THIRD_PARTY_DATA_UNSUPPORTED_OPTION` (400), and `error` names the option. Remove it and send the request again. If your team's policy enforces zero data retention, these URLs can't be served. Page rendering options such as `headers`, `waitFor`, `mobile`, `location`, `proxy`, `includeTags` and `excludeTags` are ignored for these URLs.
-- **Billing**: the request costs the sum of the credits its provider steps charged (`metadata.provider.creditsCost`, broken down in `steps`), in place of the 1-credit scrape base. A provider with no record charges nothing, so a request normally costs the price of the provider that matched. Format surcharges such as `json` still apply. Every request is charged, because `x-request-id` doesn't replay URL scrapes. See [Billing](/billing#provider-routed-urls) for prices.
+- **LinkedIn profiles and company pages** (`linkedin.com/in/<handle>`, `linkedin.com/company/<slug>`, including country and mobile subdomains such as `uk.linkedin.com` and `m.linkedin.com`)
+- **LinkedIn posts and Pulse articles** (`linkedin.com/posts/…`, `linkedin.com/feed/update/…`, `linkedin.com/pulse/…`)
+- **Instagram profiles, posts, and reels** (`instagram.com/<handle>`, `/p/…`, `/reel/…`)
+- **TikTok video pages** (`tiktok.com/@<handle>/video/<id>`)
+- **X / Twitter posts and profiles** (`x.com`, `twitter.com`, and `mobile.twitter.com`)
 
-If enrichment is off, or none of the saved providers can serve the URL, the request fails with `THIRD_PARTY_DATA_ENRICHMENT_NOT_ENABLED` (403). See [Errors](/api-reference/errors) for every code.
+The response is an ordinary scrape document: `markdown` holds the provider's record, and [`data.metadata.provider`](#response-metadata-and-status-codes) names the provider that served it and the credits billed (`creditsCost`).
+
+- **Default routing and settings**: provider-routed URLs run automatically by default with no separate setup required. For LinkedIn profile and company pages, teams with no saved enrichment configuration use the default provider order automatically; an org admin can customize the provider order or turn enrichment off in the dashboard's enrichment settings. Providers that require terms acceptance still return [`THIRD_PARTY_DATA_TERMS_REQUIRED`](/api-reference/errors) until accepted.
+- **First match wins**: when multiple providers are configured in a waterfall, they are tried in order. The first one that returns a record answers the request, and the rest don't run. A provider with no record passes to the next one. When none has a record, the request fails with `THIRD_PARTY_DATA_NOT_FOUND` (404) and costs nothing.
+- **Supported paths**: for LinkedIn profiles and companies, only the root page (and `/company/<slug>/about`) is served; other sub-pages such as `/in/<handle>/details/experience` or `/company/<slug>/jobs` fail with `THIRD_PARTY_DATA_UNSUPPORTED_URL` (400). For TikTok, only `/@<handle>/video/<id>` pages route through providers.
+- **Options that turn routing off**: these URLs can't be served with `actions`, `profile`, `minAge`, `zeroDataRetention`, `lockdown`, `redactPII`, or any format other than `markdown`, `html`, `rawHtml`, `links`, `images`, `json`, `summary`, `question`, `highlights` and `query`. Such a request fails with `THIRD_PARTY_DATA_UNSUPPORTED_OPTION` (400), and `error` names the option. If your team's policy enforces zero data retention, these URLs aren't routed through providers. Page rendering options such as `headers`, `waitFor`, `mobile`, `location`, `proxy`, `includeTags` and `excludeTags` are ignored for these URLs.
+- **Search `scrapeOptions`**: `/search` with `scrapeOptions` routes matching result URLs through providers even when `sources: ["web"]` is set. Pass domains in `excludeDomains` if you want `/search` to omit provider-routed sites.
+- **Billing**: the request costs the sum of the credits its provider steps charged (`metadata.provider.creditsCost`, broken down in `steps`), in place of the 1-credit scrape base. Providers that return no record normally charge nothing, and format surcharges such as `json` still apply. Every request is charged, because `x-request-id` doesn't replay URL scrapes. See [Billing](/billing#provider-routed-urls) for current prices.
+
+If your org has explicitly turned enrichment off, or none of your saved providers can serve a LinkedIn profile/company URL, the request fails with `THIRD_PARTY_DATA_ENRICHMENT_NOT_ENABLED` (403). See [Errors](/api-reference/errors) for every code.
 
 ## Batch scraping multiple URLs
 
@@ -696,12 +742,14 @@ curl -X POST https://api.firecrawl.dev/v2/scrape \
   }'
 ```
 
-ZDR is available on Enterprise plans and must be enabled for your team. Visit [firecrawl.dev/enterprise](https://www.firecrawl.dev/enterprise) to get started.
+ZDR is available on Enterprise plans and must be enabled for your team. Visit [firecrawl.dev/enterprise](https://www.firecrawl.dev/enterprise) to get started. If your team has ZDR turned on for every request, Firecrawl applies it automatically and you don't need to set `zeroDataRetention`.
+
+ZDR also covers searches. See [Search ZDR](/features/search#zero-data-retention-zdr) for the `enterprise` parameter.
 
 ZDR adds **1 additional credit per page** on top of the base scrape cost.
 
 <Note>
-Screenshots are not available in ZDR mode. Because screenshots require uploading to persistent storage, they are incompatible with the ZDR guarantee. Requests that include both `zeroDataRetention: true` and a `screenshot` format will return an error.
+Screenshots are the one exception to ZDR's no-retention rule. A ZDR screenshot (including screenshots and PDFs from `actions`) is stored in a separate short-lived bucket, and the URL Firecrawl returns expires after 24 hours. The file is deleted automatically shortly after that, typically within a day. Download it within 24 hours if you need to keep it.
 </Note>
 
 > Are you an AI agent that needs a Firecrawl API key? See [firecrawl.dev/agent-onboarding/SKILL.md](https://www.firecrawl.dev/agent-onboarding/SKILL.md) for automated onboarding instructions.
