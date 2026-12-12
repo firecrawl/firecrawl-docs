@@ -12,4 +12,4 @@ Documentation for Firecrawl.
 
    Only modify the base/source files. Translations are managed separately.
 
-2. **Never hand-type a data provider's price** - Write `{providerCost["provider/capability"]}` (or `providerCredits` for arithmetic) after importing both from `/snippets/generated/provider-facts.mdx`, then run `node scripts/provider-facts.mjs` to add the key. The snippet is generated from the public catalogue facts and refreshed daily by the Refresh provider facts workflow.
+2. **Never hand-type a data provider's price** - Write `{providerCost["provider/capability"]}` (or `providerCredits` for arithmetic) after importing both from `/snippets/generated/provider-facts.mdx`, then run `node scripts/provider-facts.mjs` to add the key (it reads every English page in the working tree, new ones included). The snippet is generated from the public catalogue facts and refreshed daily by the Refresh provider facts workflow.

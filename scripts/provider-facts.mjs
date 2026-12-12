@@ -10,7 +10,7 @@
 // maxCredits) or "#option=value" (the price of one value of a priced option).
 // The snippet is committed, so the docs build never depends on the endpoint.
 // A failed fetch or an unknown key exits non-zero and leaves the snippet as is.
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
 const FACTS_URL = "https://api.firecrawl.dev/exchange/catalogue/facts";
@@ -19,9 +19,11 @@ const localeDir = /^(es|fr|ja|pt-BR|zh)\/|^snippets\/(es|fr|ja|pt-BR|zh)\//;
 const usage = /provider(?:Credits|Cost)\[\s*"([^"]+)"\s*\]/g;
 
 function usedKeys() {
-  const files = execFileSync("git", ["ls-files", "*.mdx"], { encoding: "utf8" })
+  const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "*.mdx"], {
+    encoding: "utf8",
+  })
     .split("\n")
-    .filter((f) => f && !localeDir.test(f) && f !== SNIPPET);
+    .filter((f) => f && !localeDir.test(f) && f !== SNIPPET && existsSync(f));
   const keys = new Map();
   for (const file of files) {
     for (const [, key] of readFileSync(file, "utf8").matchAll(usage)) {
@@ -32,7 +34,9 @@ function usedKeys() {
 }
 
 function parseKey(key) {
-  const [address, selector] = key.split("#");
+  const parts = key.split("#");
+  if (parts.length > 2) throw new Error(`"${key}" has more than one selector`);
+  const [address, selector] = parts;
   const slash = address.indexOf("/");
   if (slash <= 0) throw new Error(`"${key}" is not provider/capability`);
   return { provider: address.slice(0, slash), capability: address.slice(slash + 1), selector };
