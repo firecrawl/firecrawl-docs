@@ -3,11 +3,14 @@ name: Docs checks
 # No `branches` filter on pull_request. A stacked pull request targets the
 # branch of the pull request below it, not main, so a `branches: [main]` filter
 # would skip every stacked change and only run on the last one in a stack.
-# Main is also checked on push, so a red main shows on main itself.
+# Main is also checked on push, so a red main shows on main itself. The
+# provider facts refresh starts it by hand on its branch, because its pushes
+# start no pull_request runs; those runs check the branch's changes from main.
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 # Read-only. This workflow runs code from the pull request branch, so it is
 # `pull_request` rather than `pull_request_target` and it is given no write
@@ -41,6 +44,13 @@ jobs:
           git diff --name-only HEAD^1 HEAD >"$RUNNER_TEMP/changed-files"
           echo "LOCALE_CHECK_CHANGED_FILES=$RUNNER_TEMP/changed-files" >>"$GITHUB_ENV"
 
+      - name: List the files this branch changes from main
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          git fetch --quiet --depth=1 origin main
+          git diff --name-only FETCH_HEAD HEAD >"$RUNNER_TEMP/changed-files"
+          echo "LOCALE_CHECK_CHANGED_FILES=$RUNNER_TEMP/changed-files" >>"$GITHUB_ENV"
+
       - name: Keep API literals untranslated
         run: sh scripts/check-locale-api-literals.sh
 
@@ -49,6 +59,9 @@ jobs:
 
       - name: Keep published samples runnable
         run: sh scripts/check-extraction-hostile-markdown.sh
+
+      - name: Keep every provider price a page uses in the generated snippet
+        run: node scripts/provider-facts.mjs --check
 
   openapi:
     name: OpenAPI spec validation
@@ -78,7 +91,7 @@ jobs:
 
   changed-pages:
     name: Changed pages - links, samples and style
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Check out the pull request branch
@@ -107,5 +120,10 @@ jobs:
       # On a pull request, HEAD is the merge commit and HEAD^1 the base tip.
       - name: Check the pages this pull request adds or edits
         run: |
-          git diff --name-only --diff-filter=AMR HEAD^1 HEAD >"$RUNNER_TEMP/changed-files"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            git fetch --quiet --depth=1 origin main
+            git diff --name-only --diff-filter=AMR FETCH_HEAD HEAD >"$RUNNER_TEMP/changed-files"
+          else
+            git diff --name-only --diff-filter=AMR HEAD^1 HEAD >"$RUNNER_TEMP/changed-files"
+          fi
           xargs -r node scripts/check-changed-pages.mjs <"$RUNNER_TEMP/changed-files"
