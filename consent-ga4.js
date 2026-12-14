@@ -64,6 +64,12 @@
       function gtag() {
         window.dataLayer.push(arguments);
       };
+    window.gtag("consent", "default", {
+      analytics_storage: "granted",
+      ad_storage: "denied",
+      ad_user_data: "denied",
+      ad_personalization: "denied",
+    });
     window.gtag("js", new Date());
     window.gtag("config", MEASUREMENT_ID);
 
