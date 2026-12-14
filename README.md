@@ -40,6 +40,12 @@ To get started with the Firecrawl documentation, follow the steps below:
 
 4. Open your web browser and visit [http://localhost:3000](http://localhost:3000) to see a local preview of the documentation.
 
+## Page review dates
+
+The most visited pages carry a `last-reviewed` date in their frontmatter, for example `last-reviewed: "2026-12-07"`. It records when someone last checked the whole page against the product: parameters, defaults, examples and links. It is not shown on the page. Mintlify's own last-modified date tracks commits, so a typo fix moves it even when nobody checked the content.
+
+Update `last-reviewed` to the current date when you have verified a page end to end, not for every edit. The first values were set from each page's last commit on 2026-12-10.
+
 ## Contributing
 
 We welcome contributions to improve the Firecrawl documentation! If you find any issues or want to suggest enhancements, please open an issue or submit a pull request to this repository.
