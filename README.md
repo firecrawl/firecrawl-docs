@@ -50,6 +50,16 @@ When contributing, please follow these guidelines:
 - Use proper formatting and adhere to the existing document structure.
 - Test your changes locally before submitting a pull request.
 
+## Pull request checks
+
+Every pull request runs `scripts/check-changed-pages.mjs` on the English pages it adds or edits. It checks internal and external links, parses the Python, JavaScript, TypeScript, JSON and shell samples, and applies the Vale rules in `.vale/`. Run it locally with the paths you changed:
+
+```bash
+node scripts/check-changed-pages.mjs features/scrape.mdx
+```
+
+Install `typescript` to parse JavaScript and TypeScript samples, and `vale` to run the style rules; the script skips each one when it is missing. A sample that is deliberately partial can opt out with `{/* check-samples: skip */}` on the line directly above its code fence.
+
 ## Contact
 
 If you have any questions or need further assistance, please reach out to us at [help@firecrawl.dev](mailto:help@firecrawl.dev).
