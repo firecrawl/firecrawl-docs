@@ -5883,6 +5883,113 @@
         }
       }
     },
+    "/browser/profiles": {
+      "get": {
+        "summary": "List saved browser profiles",
+        "description": "Returns the team's saved persistent browser profiles ordered newest saved first. Also aliased at `GET /interact/profiles`.",
+        "operationId": "listBrowserProfiles",
+        "tags": [
+          "Browser"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved browser profiles retrieved successfully",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "profiles": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "description": "Persistent profile name."
+                          },
+                          "createdAt": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "ISO 8601 timestamp when the profile was first created."
+                          },
+                          "savedAt": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "ISO 8601 timestamp when the profile state was last saved."
+                          },
+                          "sizeBytes": {
+                            "type": "integer",
+                            "description": "Size of the saved profile state in bytes, when recorded."
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "createdAt",
+                          "savedAt"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "profiles"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized - missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": false
+                    },
+                    "error": {
+                      "type": "string",
+                      "example": "Unauthorized"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden - browser operations are disabled by team Safe Mode policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": false
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/scrape/{jobId}": {
       "parameters": [
         {
@@ -9823,6 +9930,21 @@
                   },
                   "description": "The mode to use for change tracking. 'git-diff' provides a detailed diff, and 'json' compares extracted JSON data."
                 },
+                "compareBy": {
+                  "type": "array",
+                  "minItems": 1,
+                  "default": [
+                    "content"
+                  ],
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "content",
+                      "etag"
+                    ]
+                  },
+                  "description": "Comparison signals to evaluate when determining whether a page changed. Defaults to `['content']`. When `['etag']` is requested and either scrape lacks an `ETag` header, Firecrawl falls back cleanly to content comparison."
+                },
                 "schema": {
                   "type": "object",
                   "description": "Schema for JSON extraction when using 'json' mode. Defines the structure of data to extract and compare. Must conform to [JSON Schema](https://json-schema.org/)."
@@ -9970,6 +10092,12 @@
                   "type": "string",
                   "maxLength": 10000,
                   "description": "The text-selection query to run against the page. Maximum 10,000 characters."
+                },
+                "maxCharacters": {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 20000,
+                  "description": "Optional character cap (100 to 20,000) to bound the returned highlights excerpt on clean paragraph, sentence, or word boundaries."
                 }
               },
               "required": [
@@ -10393,6 +10521,15 @@
             "minimum": 1000,
             "maximum": 300000
           },
+          "timeoutBehavior": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "return-partial"
+            ],
+            "default": "fail",
+            "description": "Controls behavior when a secondary format (such as `json`, `summary`, `highlights`, or `screenshot`) times out after base HTML/markdown was captured. `'fail'` returns HTTP 408; `'return-partial'` returns captured base content with `metadata.partial: true`, `metadata.timedOutFormats`, and a warning."
+          },
           "parsers": {
             "type": "array",
             "description": "Controls how files are processed during scraping. Each item is a parser name (`\"pdf\"` or `\"image\"`) or a parser object. Both parsers are on by default.\n\n - **pdf**: PDF content is extracted and converted to markdown format, with billing based on the number of pages (1 credit per page).\n - **image**: Raster images (PNG, JPEG, JPEG 2000, TIFF, GIF, BMP, WebP, AVIF) are OCR'd as one-page documents and converted to markdown. SVG and HEIC are not supported.\n\nIf you pass a list, parsers that are not in the list are off. For example, `[\"pdf\"]` turns off image OCR, so image URLs fail as unsupported files. When an empty array is passed, the PDF file is returned in base64 encoding with a flat rate of 1 credit for the entire PDF, or 1 credit per page when the PDF is larger than 10 MB.",
@@ -10663,7 +10800,9 @@
                       "type": "string",
                       "enum": [
                         "up",
-                        "down"
+                        "down",
+                        "left",
+                        "right"
                       ],
                       "description": "Direction to scroll",
                       "default": "down"
@@ -10672,6 +10811,30 @@
                       "type": "string",
                       "description": "Query selector for the element to scroll",
                       "example": "#my-element"
+                    },
+                    "amount": {
+                      "oneOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100000
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "viewport",
+                            "max"
+                          ]
+                        }
+                      ],
+                      "description": "Scroll distance in pixels (1 to 100,000), `'viewport'`, or `'max'`."
+                    },
+                    "maxScrolls": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 50,
+                      "default": 1,
+                      "description": "Maximum number of repeated scroll gestures to perform (1 to 50). Stops early when scroll position and dimensions stop changing."
                     }
                   },
                   "required": [
@@ -11142,6 +11305,46 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "outcomes": {
+                    "type": "array",
+                    "description": "Per-action execution metadata in the same order as the requested actions.",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "index": {
+                          "type": "integer",
+                          "description": "Zero-based index of the action in the request's `actions` array."
+                        },
+                        "type": {
+                          "type": "string",
+                          "description": "Action type (e.g. `scroll`, `click`, `wait`)."
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "applied",
+                            "failed",
+                            "skipped"
+                          ],
+                          "description": "Execution outcome for this action."
+                        },
+                        "durationMs": {
+                          "type": "number",
+                          "description": "Execution duration in milliseconds."
+                        },
+                        "error": {
+                          "type": "string",
+                          "description": "Error message when `status` is `'failed'` or `'skipped'`."
+                        }
+                      },
+                      "required": [
+                        "index",
+                        "type",
+                        "status",
+                        "durationMs"
+                      ]
+                    }
                   }
                 }
               },
@@ -11253,6 +11456,21 @@
                     "type": "string",
                     "description": "The content type (MIME type) of the page, e.g. text/html, application/pdf"
                   },
+                  "etag": {
+                    "type": "string",
+                    "description": "The HTTP `ETag` response header returned by the origin server, when present."
+                  },
+                  "partial": {
+                    "type": "boolean",
+                    "description": "True when `timeoutBehavior: 'return-partial'` returned captured base content after one or more secondary formats timed out."
+                  },
+                  "timedOutFormats": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Secondary formats that timed out when `partial` is true."
+                  },
                   "error": {
                     "type": "string",
                     "nullable": true,
@@ -11338,6 +11556,34 @@
                       "hidden"
                     ],
                     "description": "The visibility of the current page/URL. 'visible' means the URL was discovered through an organic route (links or sitemap), 'hidden' means the URL was discovered through memory from previous crawls."
+                  },
+                  "contentHash": {
+                    "type": "string",
+                    "description": "SHA-256 hex digest of the normalized markdown content."
+                  },
+                  "checks": {
+                    "type": "object",
+                    "description": "Per-signal comparison results against the previous scrape.",
+                    "properties": {
+                      "content": {
+                        "type": "string",
+                        "nullable": true,
+                        "enum": [
+                          "changed",
+                          "unchanged",
+                          null
+                        ]
+                      },
+                      "etag": {
+                        "type": "string",
+                        "nullable": true,
+                        "enum": [
+                          "changed",
+                          "unchanged",
+                          null
+                        ]
+                      }
+                    }
                   },
                   "diff": {
                     "type": "string",
