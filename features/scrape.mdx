@@ -171,11 +171,101 @@ You can now choose what formats you want your output in. You can specify multipl
 - Product (`product`) - extract a structured product (title, price, availability, variants) from product pages
 - Audio (`audio`) - extract MP3 audio from supported video URLs, e.g. YouTube (returns a signed GCS URL, expires after 1 hour)
 - Video (`video`) - extract video from supported video URLs, e.g. YouTube, at best quality or capped with `maxResolution` (returns a signed GCS URL, expires after 1 hour)
+- Network (`{ "type": "network", "urls": [...] }`) - capture matching background network responses (`fetch`, XHR, document, script, iframe) into `data.network`
 - Query (`query`, with `prompt` and optional `mode`) - ask a natural-language question about the page; the answer is returned in the `answer` field
 
 Output keys will match the format you choose.
 
 The `rawBase64` format returns the original HTTP response body, encoded as Base64. The `rawBase64` field holds a bare Base64 string, not a data URI. Read the MIME type from `metadata.contentType`. Request `rawBase64` alone, because the API rejects it together with any other format. The response has no `markdown`, `html`, or `rawHtml` field, and it holds only the one file at that URL, not CSS, images, or other sub-resources. A `rawBase64` scrape costs 1 credit, except a PDF larger than 10 MB, which bills 1 credit per page like a parsed PDF (see [Billing](/billing)).
+
+## Capture network responses
+
+Pass a `network` format object with `urls` to capture background HTTP responses loaded while scraping a page (including requests triggered by `waitFor` and `actions`). This works on `/v2/scrape` and `/v2/batch/scrape`.
+
+<CodeGroup>
+
+```python Python
+from firecrawl import Firecrawl
+
+firecrawl = Firecrawl(api_key="fc-YOUR-API-KEY")
+
+doc = firecrawl.scrape(
+    "https://example.com/products",
+    formats=[
+        "markdown",
+        {
+            "type": "network",
+            "urls": ["https://api.example.com/v1/products*"],
+        },
+    ],
+)
+
+for entry in doc.network or []:
+    print(entry.url, entry.status, entry.encoding)
+```
+
+```js Node
+import Firecrawl from "@mendable/firecrawl-js";
+
+const firecrawl = new Firecrawl({ apiKey: "fc-YOUR-API-KEY" });
+
+const doc = await firecrawl.scrape("https://example.com/products", {
+  formats: [
+    "markdown",
+    {
+      type: "network",
+      urls: ["https://api.example.com/v1/products*"],
+    },
+  ],
+});
+
+console.log(doc.network);
+```
+
+```bash cURL
+curl -s -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com/products",
+    "formats": [
+      "markdown",
+      {
+        "type": "network",
+        "urls": ["https://api.example.com/v1/products*"]
+      }
+    ]
+  }'
+```
+
+</CodeGroup>
+
+Each matched response is returned in `data.network` in arrival order:
+
+```json
+{
+  "success": true,
+  "data": {
+    "markdown": "# Products\n...",
+    "network": [
+      {
+        "url": "https://api.example.com/v1/products?page=1",
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "body": "{\"items\":[{\"id\":1,\"name\":\"Widget\"}]}",
+        "encoding": "utf8"
+      }
+    ]
+  }
+}
+```
+
+### Network format rules and limits
+
+- **URL patterns (`urls`)**: 1 to 10 full-URL glob patterns starting with `http://`, `https://`, or `*://` (case-sensitive, max 2,048 characters each, no whitespace). `*` matches any sequence of characters, including slashes and query parameters.
+- **Captured entries**: Returns `url` (full URL including query string), `status` (including 4xx and 5xx responses if matched), optional `contentType` (omitted when absent), decompressed `body`, and `encoding` (`"utf8"` for valid UTF-8 text or `"base64"` for binary or non-UTF-8 payloads). When no requests match, `data.network` is `[]`.
+- **Caps**: At most 20 matched responses per scrape, at most 2 MiB per response body (larger bodies are skipped rather than truncated), and at most 8 MiB total body size across all captured responses.
+- **Privacy and compatibility**: Request headers, cookies, and non-`Content-Type` response headers are never returned. Supports `zeroDataRetention` cleanly and always runs live (bypasses cached index reads). Cannot be combined with `rawBase64`, `lockdown`, or `/v2/parse` uploads.
 
 ## Extract structured data
 
