@@ -164,7 +164,10 @@ You can now choose what formats you want your output in. You can specify multipl
 - Raw HTML (`rawHtml`) - unmodified HTML as received from the page
 - Raw Base64 (`rawBase64`) - Base64-encoded original HTTP response body; must be the only format in the request
 - Screenshot (`screenshot`, with options like `fullPage`, `quality`, `viewport`) — screenshot URLs expire after 24 hours
-- Links (`links`)
+- Links (`links`, or `{ "type": "links", "includeText": true }` to also return `linksWithText` with resolved URLs and anchor text)
+- Emails (`emails`) - extract deduplicated valid email addresses from `mailto:` links and visible text
+- Phone numbers (`phoneNumbers`) - extract deduplicated international and E.164 phone numbers from `tel:` links and visible text
+- Parse (`parse`, with `rules`) - deterministic CSS rule parser returning structured JSON in `parsed` without an LLM call
 - JSON (`json`) - structured output
 - Images (`images`) - extract all image URLs from the page
 - Branding (`branding`) - extract brand identity and design system
@@ -222,6 +225,116 @@ When using the `json` format, pass an object inside `formats` with the following
 
 - `schema`: JSON Schema for the structured output.
 - `prompt`: Optional prompt to help guide extraction when a schema is present or when you prefer light guidance.
+
+## Deterministic CSS parsing and contact extraction
+
+When you already know the DOM structure of the target page or only need contact details and labeled links, you can extract structured data deterministically with zero LLM cost and no extra credit surcharge.
+
+### Declarative CSS rules (`parse`)
+
+Pass `{ "type": "parse", "rules": { ... } }` in `formats` to run CSS selectors against the filtered HTML (`document.html`, respecting `onlyMainContent`, `includeTags`, and `excludeTags`) and return the result in `data.parsed`:
+
+- **Shorthand string rule**: `"h1"` extracts the first match's normalized text, and `"a@href"` extracts the first match's `href` attribute.
+- **Object rule**: `{ "selector": "...", "type": "item" | "list", "output": "text" | "html" | "@<attr>" | { ... } }`, defaulting to `type: "item"` and `output: "text"`. Use `:scope` inside nested rules to read attributes on the matched container element itself.
+- **Missing values**: unmatched scalar or nested items return `null`; unmatched lists return `[]`.
+- **Limits**: up to 5 nesting levels and up to 100 total fields per schema. You may include at most one `parse` format per request.
+
+```bash cURL
+curl -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com/catalog",
+    "formats": [
+      {
+        "type": "parse",
+        "rules": {
+          "heading": "h1",
+          "ctaUrl": "a.cta@href",
+          "products": {
+            "selector": ".product-card",
+            "type": "list",
+            "output": {
+              "id": ":scope@data-id",
+              "name": ".title",
+              "price": ".price",
+              "url": "a@href"
+            }
+          }
+        }
+      }
+    ]
+  }'
+```
+
+Output:
+
+```json
+{
+  "success": true,
+  "data": {
+    "parsed": {
+      "heading": "Featured Catalog",
+      "ctaUrl": "https://example.com/deals",
+      "products": [
+        {
+          "id": "sku-101",
+          "name": "Starter Kit",
+          "price": "$29.00",
+          "url": "https://example.com/catalog/starter-kit"
+        }
+      ]
+    },
+    "metadata": {
+      "statusCode": 200
+    }
+  }
+}
+```
+
+### Contacts and labeled links (`emails`, `phoneNumbers`, `links`)
+
+Request `"emails"`, `"phoneNumbers"`, or `{ "type": "links", "includeText": true }` alongside any other format:
+
+- `emails` returns deduplicated valid email addresses in `data.emails` from `mailto:` links and visible page text, filtering out static asset filenames such as `logo@2x.png`.
+- `phoneNumbers` returns deduplicated international and E.164 phone numbers in `data.phoneNumbers` from `tel:` links and formatted page text.
+- `{ "type": "links", "includeText": true }` keeps `data.links` as `string[]` for full backwards compatibility and adds `data.linksWithText` containing `{ "url": "...", "text": "..." }` entries with resolved absolute URLs and normalized anchor text.
+
+All three helpers run against filtered HTML (`onlyMainContent` defaults to `true`), so set `"onlyMainContent": false` when contact details or links live in site headers or footers.
+
+```bash cURL
+curl -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com/contact",
+    "formats": [
+      "emails",
+      "phoneNumbers",
+      { "type": "links", "includeText": true }
+    ]
+  }'
+```
+
+Output:
+
+```json
+{
+  "success": true,
+  "data": {
+    "emails": ["sales@example.com"],
+    "phoneNumbers": ["+14155550199", "+442079460958"],
+    "links": ["https://example.com/docs", "mailto:sales@example.com"],
+    "linksWithText": [
+      { "url": "https://example.com/docs", "text": "Documentation" },
+      { "url": "mailto:sales@example.com", "text": "Email Sales" }
+    ],
+    "metadata": {
+      "statusCode": 200
+    }
+  }
+}
+```
 
 ## Extract brand identity
 
