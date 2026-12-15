@@ -154,15 +154,24 @@ So the reliable pattern is: first confirm the request succeeded (HTTP `200` + `s
 
 `data.metadata.provider` is set when a third-party data provider served the URL (see [Provider-routed URLs](#provider-routed-urls)): `id` is the provider that returned the data, `creditsCost` is what that access cost, and `steps` lists each provider tried, in order, with its status (`matched`, `not_found`, `error`) and credits.
 
+HTML pages also populate structured document metadata on `data.metadata` when present:
+
+- `canonicalUrl`: resolved absolute URL from `<link rel="canonical">`.
+- `author`: author name from `<meta name="author">`, Open Graph, or article metadata.
+- `alternates`: resolved `<link rel="alternate">` entries (`href`, plus optional `hreflang`, `type`, and `title`).
+- `headings`: `h1`–`h6` headings (`{ level, text }`) in document order from the full page before `onlyMainContent` / tag filtering, whitespace-collapsed, truncated to 1,000 characters each and capped at 500 headings.
+- `jsonLd`: parsed `<script type="application/ld+json">` JSON-LD objects (malformed blocks are ignored and total payload size is bounded).
+- `markdownSource`: reports whether `markdown` came directly from a published Markdown response (`"markdown-direct"`) or from HTML conversion (`"html-conversion"`).
+
 ## Scrape Formats
 
 You can now choose what formats you want your output in. You can specify multiple output formats. Supported formats are:
 
-- Markdown (`markdown`)
+- Markdown (`markdown`, or `{ type: "markdown", includeLinks?, includeImages?, sourcePreference? }`)
 - Summary (`summary`)
 - HTML (`html`) - cleaned version of the page's HTML
 - Raw HTML (`rawHtml`) - unmodified HTML as received from the page
-- Raw Base64 (`rawBase64`) - Base64-encoded original HTTP response body; must be the only format in the request
+- Raw Base64 (`rawBase64`) - Base64-encoded original HTTP response body; can be requested alone or combined with other formats such as `markdown` or `html`
 - Screenshot (`screenshot`, with options like `fullPage`, `quality`, `viewport`) — screenshot URLs expire after 24 hours
 - Links (`links`, or `{ "type": "links", "includeText": true }` to also return `linksWithText` with resolved URLs and anchor text)
 - Emails (`emails`) - extract deduplicated valid email addresses from `mailto:` links and visible text
@@ -178,7 +187,31 @@ You can now choose what formats you want your output in. You can specify multipl
 
 Output keys will match the format you choose.
 
-The `rawBase64` format returns the original HTTP response body, encoded as Base64. The `rawBase64` field holds a bare Base64 string, not a data URI. Read the MIME type from `metadata.contentType`. Request `rawBase64` alone, because the API rejects it together with any other format. The response has no `markdown`, `html`, or `rawHtml` field, and it holds only the one file at that URL, not CSS, images, or other sub-resources. A `rawBase64` scrape costs 1 credit, except a PDF larger than 10 MB, which bills 1 credit per page like a parsed PDF (see [Billing](/billing)).
+### Markdown format options
+
+You can pass `"markdown"` as a string or configure it as an object:
+
+```json
+{
+  "url": "https://docs.firecrawl.dev",
+  "formats": [
+    {
+      "type": "markdown",
+      "includeLinks": false,
+      "includeImages": false,
+      "sourcePreference": ["markdown-direct", "html-conversion"]
+    }
+  ]
+}
+```
+
+- `includeLinks` (default `true`): set to `false` to strip link destinations while keeping visible link text.
+- `includeImages` (default `true`): set to `false` to omit Markdown image references.
+- `sourcePreference`: ordered list of `"markdown-direct"` and `"html-conversion"`. Putting `"markdown-direct"` first negotiates published Markdown with `Accept: text/markdown`. When set to `["markdown-direct"]` alone and the site does not publish Markdown (`text/markdown`), the API returns HTTP `422` with `SCRAPE_MARKDOWN_NOT_AVAILABLE` instead of silently converting HTML. `metadata.markdownSource` reports which source produced the Markdown.
+
+### Raw Base64 format
+
+The `rawBase64` format returns the original HTTP response body, encoded as Base64. The `rawBase64` field holds a bare Base64 string, not a data URI, and the MIME type is reported in `metadata.contentType`. You can request `rawBase64` alone or combine it with other formats (for example `["rawBase64", "markdown"]` to retrieve both the original PDF, document, or HTML bytes and the parsed Markdown in a single scrape). Inline `rawBase64` responses are subject to the 50 MB file size ceiling. When combined with `checkPromptInjection: true`, the prompt injection check scans the derived Markdown before returning the response. When `redactPII` is enabled, `rawBase64` is omitted with a warning because only Markdown is redacted. A `rawBase64`-only scrape costs 1 credit, except a PDF larger than 10 MB, which bills 1 credit per page like a parsed PDF (see [Billing](/billing)).
 
 ## Extract structured data
 
