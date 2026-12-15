@@ -34,6 +34,8 @@ The response includes these fields in the `changeTracking` object:
 | `previousScrapeAt` | `string \| null` | Timestamp of the previous scrape (`null` on first scrape) |
 | `changeStatus` | `string` | `"new"`, `"same"`, `"changed"`, or `"removed"` |
 | `visibility` | `string` | `"visible"` (discoverable via links/sitemap) or `"hidden"` (URL works but is no longer linked) |
+| `contentHash` | `string \| undefined` | SHA-256 hex digest of the normalized markdown content |
+| `checks` | `object \| undefined` | Per-signal comparison outcomes: `{ content: "changed" \| "unchanged" \| null, etag: "changed" \| "unchanged" \| null }` |
 | `diff` | `object \| undefined` | Line-level diff (only present in `git-diff` mode when status is `"changed"`) |
 | `json` | `object \| undefined` | Field-level comparison (only present in `json` mode when status is `"changed"`) |
 
@@ -53,7 +55,7 @@ result = firecrawl.scrape(
     formats=["markdown", "changeTracking"]
 )
 
-print(result.changeTracking)
+print(result.change_tracking)
 ```
 
 ```js Node
@@ -132,8 +134,8 @@ result = firecrawl.scrape(
     ]
 )
 
-if result.changeTracking.changeStatus == "changed":
-    print(result.changeTracking.diff.text)
+if result.change_tracking and result.change_tracking["changeStatus"] == "changed":
+    print(result.change_tracking["diff"]["text"])
 ```
 
 ```js Node
@@ -228,8 +230,8 @@ result = firecrawl.scrape(
     ]
 )
 
-if result.changeTracking.changeStatus == "changed":
-    changes = result.changeTracking.json
+if result.change_tracking and result.change_tracking["changeStatus"] == "changed":
+    changes = result.change_tracking["json"]
     print(f"Price: {changes['price']['previous']} → {changes['price']['current']}")
 ```
 
@@ -387,7 +389,7 @@ result = firecrawl.crawl(
 )
 
 for page in result.data:
-    status = page.changeTracking.changeStatus
+    status = page.change_tracking["changeStatus"] if page.change_tracking else None
     url = page.metadata.url
     print(f"{url}: {status}")
 ```
@@ -550,7 +552,7 @@ job = firecrawl.start_crawl(
     webhook={
         "url": "https://your-server.com/firecrawl-webhook",
         "headers": {"Authorization": "Bearer your-webhook-secret"},
-        "events": ["crawl.page", "crawl.completed"]
+        "events": ["page", "completed"]
     }
 )
 ```
@@ -567,7 +569,7 @@ const { id } = await firecrawl.startCrawl('https://example.com', {
   webhook: {
     url: 'https://your-server.com/firecrawl-webhook',
     headers: { Authorization: 'Bearer your-webhook-secret' },
-    events: ['crawl.page', 'crawl.completed']
+    events: ['page', 'completed']
   }
 });
 ```
@@ -588,7 +590,7 @@ curl -s -X POST "https://api.firecrawl.dev/v2/crawl" \
     "webhook": {
       "url": "https://your-server.com/firecrawl-webhook",
       "headers": { "Authorization": "Bearer your-webhook-secret" },
-      "events": ["crawl.page", "crawl.completed"]
+      "events": ["page", "completed"]
     }
   }'
 ```
@@ -631,6 +633,7 @@ The full set of options available when passing a `changeTracking` format object:
 |-----------|------|---------|-------------|
 | `type` | `string` | (required) | Must be `"changeTracking"` |
 | `modes` | `string[]` | `[]` | Diff modes to enable: `"git-diff"`, `"json"`, or both |
+| `compareBy` | `string[]` | `["content"]` | Comparison signals to use: `"content"`, `"etag"`, or both. When `["etag"]` is specified and either scrape lacks an `ETag` header, Firecrawl falls back cleanly to `"content"` comparison. |
 | `schema` | `object` | (none) | JSON Schema for field-level comparison (required for `json` mode) |
 | `prompt` | `string` | (none) | Custom prompt to guide LLM extraction (used with `json` mode) |
 | `tag` | `string` | `null` | Separate tracking history identifier |
@@ -644,6 +647,11 @@ interface ChangeTrackingResult {
   previousScrapeAt: string | null;
   changeStatus: "new" | "same" | "changed" | "removed";
   visibility: "visible" | "hidden";
+  contentHash?: string;
+  checks?: {
+    content: "changed" | "unchanged" | null;
+    etag: "changed" | "unchanged" | null;
+  };
   diff?: {
     text: string;
     json: {
@@ -668,12 +676,16 @@ interface ChangeTrackingResult {
 ```
 
 ```python Python
-class ChangeTrackingData(BaseModel):
-    previous_scrape_at: Optional[str] = None
-    change_status: str  # "new" | "same" | "changed" | "removed"
-    visibility: str     # "visible" | "hidden"
-    diff: Optional[Dict[str, Any]] = None
-    json: Optional[Dict[str, Any]] = None
+# Document.change_tracking is Optional[Dict[str, Any]] with camelCase keys:
+# {
+#     "previousScrapeAt": Optional[str],
+#     "changeStatus": str,   # "new" | "same" | "changed" | "removed"
+#     "visibility": str,     # "visible" | "hidden"
+#     "contentHash": Optional[str],
+#     "checks": Optional[Dict[str, Optional[str]]],  # {"content": ..., "etag": ...}
+#     "diff": Optional[Dict[str, Any]],
+#     "json": Optional[Dict[str, Any]],
+# }
 ```
 
 </CodeGroup>

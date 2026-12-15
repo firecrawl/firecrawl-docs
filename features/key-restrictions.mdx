@@ -1,42 +1,66 @@
 ---
 title: "Key Restrictions"
-description: "Lock an individual API key to specific output formats and endpoints. Enforced server-side, with no way for a request to override it."
+description: "Limit individual API keys to specific endpoint permissions and output formats. Enforced server-side, with no way for a request to override it."
 og:title: "Key Restrictions | Firecrawl"
-og:description: "Lock an individual API key to specific output formats and endpoints. Enforced server-side, with no way for a request to override it."
+og:description: "Limit individual API keys to specific endpoint permissions and output formats. Enforced server-side, with no way for a request to override it."
 ---
 
-Key Restrictions let you lock a single API key down to a defined set of output formats and endpoints. The limits are enforced server-side during authentication, so a request made with a restricted key cannot escape them by passing different flags — there is no request-level override.
+Key Restrictions let you limit an individual API key to a specific set of endpoint permissions and output formats. Limits are enforced server-side during authentication, so a request made with a limited key cannot override them by passing different options.
 
-This is designed for environments where a key is handed to an automated agent or an untrusted caller and you want a hard guarantee about what it can do — for example, allowing only Markdown output so a key can never be used to pull raw HTML or scripts.
-
-<Note>
-Key Restrictions are an enterprise feature and are gated per organization. Contact your Firecrawl account team to have them enabled for your account.
-</Note>
+Use this when handing a key to an automated agent or an untrusted caller and you want a hard guarantee about what it can call or return.
 
 ## What you can restrict
 
-Each key has two independent allowlists:
+Each key supports two independent controls:
 
-- **Allowed formats** — the [output formats](/features/scrape#scrape-formats) the key may request (e.g. `markdown`). When set, the key can only request formats on the list.
-- **Allowed endpoints** — the endpoint groups the key may call (e.g. `scrape`, `crawl`). When set, the key can only call endpoints in those groups.
+- **Endpoint and account permissions** - scoped permissions controlling which API domains, usage endpoints, and account/admin endpoints the key may call. Configured per key in the dashboard.
+- **Allowed output formats** - an allowlist of [output formats](/features/scrape#scrape-formats) (for example `markdown`) the key may request. Enforced server-side on keys configured with `allowedFormats` (for example via [Firecrawl for Platforms](/firecrawl-for-platforms#limiting-the-api-key)).
 
-Each list is enforced only when it is **non-empty**. An empty list means "no restriction" for that dimension, so a key with both lists empty behaves exactly like a normal key. This also means a key can never be locked out by an empty configuration.
+## Configuring key permissions
 
-## Configuring a key
+Manage per-key permissions from the [API Keys page](https://www.firecrawl.dev/app/api-keys) in the dashboard:
 
-Team admins configure restrictions from the [API Keys page](https://www.firecrawl.dev/app/api-keys) in the dashboard:
+1. When creating a key, **Permissions** defaults to **Full access** (all endpoints plus **Usage**, with no account/admin access). Toggle **Endpoints** on or off, expand it to select individual endpoint domains, toggle **Usage**, or set **Billing**, **Team**, and **API Keys** to `None`, `Read`, or `Write`.
+2. To update an existing key, open the **⋯** menu on the key and choose **Edit permissions**.
+3. Each key displays **Full access** or **Limited** in the **Permissions** column.
 
-1. Open the **⋯** menu on the key you want to restrict and choose **Restrictions**.
-2. Select the allowed formats and/or endpoints. Selecting nothing in a section leaves that dimension unrestricted.
-3. Save. A **Restricted** badge appears on the key, and changes take effect within about a minute.
+Role rules:
 
-Only team admins can view or change restrictions.
+- Team admins can edit permissions on any team key and grant account/admin permissions (**Billing**, **Team**, **API Keys**).
+- Non-admin members can edit endpoint and usage permissions on keys they own, and cannot grant or edit account/admin permissions.
+
+Changes take effect immediately (or within a few minutes if cache propagation is delayed).
+
+## Endpoint permissions
+
+When a key lacks the required permission for an endpoint, requests are rejected with `403`:
+
+```json
+{
+  "success": false,
+  "error": "This API key lacks the required scope: crawl:write. Update this key's permissions at https://www.firecrawl.dev/app/api-keys."
+}
+```
+
+Available permission domains:
+
+- **Endpoints**: `scrape` (single URL and batch scrape), `parse` (document and file parsing), `crawl`, `map`, `search` (web, Government Index, research, developer, and Alexandria search), `agent` (autonomous agent and extract), `interact` (browser sessions and page interactions), `monitor` (scheduled change monitoring).
+- **Usage**: read-only access to credit usage, activity, concurrency, and exports. `POST /v2/exports` requires usage read access for every export mode (`activity-logs-csv`, `json`, and `markdown`); `json` and `markdown` job exports also require read access for the job's domain.
+- **Account and admin** (admin-only, `None`, `Read`, or `Write`): `Billing`, `Team`, and `API Keys`.
+
+Key rules:
+
+- **Full access** grants every current and future data-plane endpoint domain plus **Usage** read access, with no account/admin access.
+- **Job status and cancellation share their job type's domain.** For example, enabling `crawl` covers `GET /v2/crawl/{id}` (status), crawl errors, and cancellation.
+- **Endpoints that scrape internally use their own domain.** `agent` (including extract) fetches pages as part of its work, so it requires `agent` permission; enabling `scrape` alone does not grant it.
 
 ## Format restrictions
 
-When a key has an allowed-formats list, every scrape-producing endpoint enforces it: `/v2/scrape`, `/v2/batch/scrape`, `/v2/crawl` (via `scrapeOptions`), and `/v2/search` (via `scrapeOptions`), plus their v1 equivalents.
+When a key has an allowed-formats list, every scrape-producing endpoint enforces it: `/v2/scrape`, `/v2/batch/scrape`, `/v2/crawl` (via `scrapeOptions`), `/v2/search` (via `scrapeOptions`), and `/v2/monitor` (via its target `scrapeOptions`), plus the corresponding `v1` scrape, batch scrape, crawl, and search endpoints.
 
-A request that asks for any format not on the list is rejected:
+Omitting `allowedFormats` leaves output formats unrestricted; when passed on Firecrawl for Platforms, `allowedFormats` must include at least one format.
+
+A request that asks for any format not on the list is rejected with `403`:
 
 ```json
 {
@@ -47,48 +71,28 @@ A request that asks for any format not on the list is rejected:
 
 ### Actions that return content
 
-Some [actions](/features/interact) return page content directly rather than through the `formats` field — `screenshot`, `scrape`, `executeJavascript`, and `pdf`. On a format-restricted key these are treated as their equivalent format:
+Some [actions](/features/interact) return page content directly rather than through the `formats` field: `screenshot`, `scrape`, `executeJavascript`, and `pdf`. On a format-restricted key these are treated as their equivalent format:
 
 - The `screenshot` action is allowed only if `screenshot` is on the allowed-formats list.
 - `scrape`, `executeJavascript`, and `pdf` actions have no format equivalent and are always rejected on a format-restricted key.
 
 Interaction-only actions (`wait`, `click`, `write`, `press`, `scroll`) are unaffected.
 
-## Endpoint restrictions
-
-When a key has an allowed-endpoints list, it may only call endpoints in those groups. Requests to any other endpoint are rejected at authentication with a `403`:
-
-```json
-{
-  "success": false,
-  "error": "Request blocked: this API key is restricted to the following endpoints: scrape. Team admins can manage key restrictions at https://www.firecrawl.dev/app/api-keys"
-}
-```
-
-Available endpoint groups: `scrape`, `batch-scrape`, `crawl`, `map`, `search`, `extract`, `agent`, `parse`, `browser`, `monitor`, `research`, `llmstxt`, `deep-research`, `fireclaw`.
-
-A few rules make the allowlist practical:
-
-- **Job status and cancellation share their job type's group.** For example, if `crawl` is allowed, `GET /v2/crawl/{id}` (status), the crawl errors endpoint, and cancellation are all allowed too — you don't list them separately.
-- **Account and metadata endpoints are always reachable** (e.g. `/v2/team/*`, `/v2/concurrency-check`), so SDK bookkeeping keeps working regardless of the allowlist.
-- **Endpoints that scrape internally are gated by their own group.** `extract` and `agent` fetch pages as part of their work, so they require `extract` / `agent` on the allowlist — allowing `scrape` alone does not grant them.
-
 ## Legacy v0 API
 
-The legacy `v0` API predates these controls, so a key with **any** restriction configured cannot use it and receives a `403`. Use the `v2` API instead.
+The legacy `v0` API predates these controls, so a key with explicit scopes or a format allowlist cannot use it and receives a `403`. Use the `v2` API instead.
 
 ## Error reference
 
 | Status | When |
 | --- | --- |
+| `403` | The key lacks the required endpoint or account permission. |
 | `403` | A requested format is not on the key's allowed-formats list. |
 | `403` | A content-returning action is used on a format-restricted key. |
-| `403` | An endpoint is not on the key's allowed-endpoints list. |
-| `403` | A restricted key calls the legacy `v0` API. |
-| `500` | The restriction configuration could not be verified. Requests fail closed (are rejected) rather than bypassing the restriction. Retry shortly. |
+| `403` | A scoped or format-restricted key calls the legacy `v0` API. |
 
 ## Notes
 
-- Restrictions are per key, so you can hand out a locked-down key to an agent while keeping an unrestricted key for interactive use.
-- Changes propagate to the API within about a minute. There is no way to disable enforcement from within a request.
+- Permissions are per key, so you can hand out a limited key to an agent while keeping a full-access key for interactive use.
+- There is no way to disable or override enforcement from within a request.
 - Key Restrictions are independent of [IP Restrictions](/features/ip-restrictions); a key can have both.

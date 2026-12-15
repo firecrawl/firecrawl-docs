@@ -1,8 +1,9 @@
 ---
 title: "Scrape"
-description: "Turn any url into clean data"
+description: "Turn any URL into clean Markdown or structured data"
 og:title: "Scrape | Firecrawl"
-og:description: "Turn any url into clean data"
+og:description: "Turn any URL into clean Markdown or structured data"
+last-reviewed: "2026-12-14"
 ---
 
 import InstallationPython from "/snippets/v2/installation/python.mdx";
@@ -18,6 +19,7 @@ import ExtractPython from "/snippets/v2/scrape/json/base/python.mdx";
 import ExtractNode from "/snippets/v2/scrape/json/base/js.mdx";
 import ExtractOutput from "/snippets/v2/scrape/json/base/output.mdx";
 import ExtractNoSchemaCURL from "/snippets/v2/scrape/json/no-schema/curl.mdx";
+import { providerCost } from "/snippets/generated/provider-facts.mdx";
 import ExtractNoSchemaPython from "/snippets/v2/scrape/json/no-schema/python.mdx";
 import ExtractNoSchemaNode from "/snippets/v2/scrape/json/no-schema/js.mdx";
 import ExtractNoSchemaOutput from "/snippets/v2/scrape/json/no-schema/output.mdx";
@@ -62,7 +64,7 @@ import ScrapeHighlightsCURL from "/snippets/v2/scrape/highlights/curl.mdx";
 import PlaygroundCTA from "/snippets/shared/playground-cta-scrape.mdx";
 import VideoParseVsScrape from "/snippets/shared/video-parse-vs-scrape.mdx";
 
-Firecrawl converts web pages into markdown, ideal for LLM applications.
+Scrape turns any URL into clean Markdown or structured data for AI agents, including JS-heavy pages and dynamic apps.
 
 - It manages complexities: proxies, caching, rate limits, js-blocked content
 - Handles dynamic content: dynamic websites, js-rendered sites, PDFs, images
@@ -75,6 +77,8 @@ For details, see the [Scrape Endpoint API Reference](https://docs.firecrawl.dev/
 Scraping a document at a URL, or parsing one from disk? This walks through when to use Scrape and when to use [Parse](/features/parse):
 
 <VideoParseVsScrape />
+
+<Tip>Need records rather than a page, such as company data or public filings? Run a [Firecrawl Alexandria](#alexandria-data-tools) data tool with the same scrape call.</Tip>
 
 <Note>If a request fails, see [Errors](/api-reference/errors) for the full catalog of error codes, causes, remedies, and retry guidance.</Note>
 
@@ -119,6 +123,14 @@ For more details about the parameters, refer to the [API Reference](https://docs
 doc = firecrawl.scrape("https://example.com/report.pdf", formats=["markdown"])
 print(doc.markdown)
 ```
+
+PDF parsing bills 1 credit per page. To parse only the first pages of a long PDF, set `maxPages` with the `parsers` option. The same parser object also accepts `pages: true` for per-page markdown, `blocks: true` for layout blocks, and `pageMarkers: true` to mark page breaks in `markdown`. All three default to `false`:
+
+```json
+"parsers": [{ "type": "pdf", "maxPages": 10 }]
+```
+
+See [PDF parsing](/advanced-scraping-guide#pdf-parsing) for every parser option. Documents larger than 50 MB fail with HTTP `422` and `SCRAPE_UNSUPPORTED_FILE_ERROR`, and retrying returns the same error.
 </Tip>
 
 <Info>
@@ -142,28 +154,109 @@ So the reliable pattern is: first confirm the request succeeded (HTTP `200` + `s
 
 `data.metadata.provider` is set when a third-party data provider served the URL (see [Provider-routed URLs](#provider-routed-urls)): `id` is the provider that returned the data, `creditsCost` is what that access cost, and `steps` lists each provider tried, in order, with its status (`matched`, `not_found`, `error`) and credits.
 
+HTML pages also populate structured document metadata on `data.metadata` when present:
+
+- `canonicalUrl`: resolved absolute URL from `<link rel="canonical">`.
+- `author`: author name from `<meta name="author">`, Open Graph, or article metadata.
+- `alternates`: resolved `<link rel="alternate">` entries (`href`, plus optional `hreflang`, `type`, and `title`).
+- `headings`: `h1`–`h6` headings (`{ level, text }`) in document order from the full page before `onlyMainContent` / tag filtering, whitespace-collapsed, truncated to 1,000 characters each and capped at 500 headings.
+- `jsonLd`: parsed `<script type="application/ld+json">` JSON-LD objects (malformed blocks are ignored and total payload size is bounded).
+- `markdownSource`: reports whether `markdown` came directly from a published Markdown response (`"markdown-direct"`) or from HTML conversion (`"html-conversion"`).
+
 ## Scrape Formats
 
 You can now choose what formats you want your output in. You can specify multiple output formats. Supported formats are:
 
-- Markdown (`markdown`)
+- Markdown (`markdown`, or `{ type: "markdown", includeLinks?, includeImages?, sourcePreference? }`)
 - Summary (`summary`)
 - HTML (`html`) - cleaned version of the page's HTML
 - Raw HTML (`rawHtml`) - unmodified HTML as received from the page
-- Raw Base64 (`rawBase64`) - Base64-encoded original HTTP response body; must be the only format in the request
+- Raw Base64 (`rawBase64`) - Base64-encoded original HTTP response body; can be requested alone or combined with other formats such as `markdown` or `html`
 - Screenshot (`screenshot`, with options like `fullPage`, `quality`, `viewport`) — screenshot URLs expire after 24 hours
-- Links (`links`)
+- Links (`links`, or `{ "type": "links", "includeText": true }` to also return `linksWithText` with resolved URLs and anchor text)
+- Emails (`emails`) - extract deduplicated valid email addresses from `mailto:` links and visible text
+- Phone numbers (`phoneNumbers`) - extract deduplicated international and E.164 phone numbers from `tel:` links and visible text
+- Parse (`parse`, with `rules`) - deterministic CSS rule parser returning structured JSON in `parsed` without an LLM call
 - JSON (`json`) - structured output
-- Images (`images`) - extract all image URLs from the page
+- Images (`images`) - extract all image URLs from the page, with optional enrichment (`detailed`, `enrich`: `dimensions`, `classification`, `file`, and `dedupe: "visual"`) returning structured metadata in `imageDetails`
 - Branding (`branding`) - extract brand identity and design system
-- Product (`product`) - extract a structured product (title, price, availability, variants) from product pages
+- Product (`product`, with optional `dedupeImages`) - extract a structured product (title, price, availability, variants) from product pages
 - Audio (`audio`) - extract MP3 audio from supported video URLs, e.g. YouTube (returns a signed GCS URL, expires after 1 hour)
-- Video (`video`) - extract best-quality video from supported video URLs, e.g. YouTube (returns a signed GCS URL, expires after 1 hour)
+- Video (`video`) - extract video from supported video URLs, e.g. YouTube, at best quality or capped with `maxResolution` (returns a signed GCS URL, expires after 1 hour)
 - Query (`query`, with `prompt` and optional `mode`) - ask a natural-language question about the page; the answer is returned in the `answer` field
 
 Output keys will match the format you choose.
 
-The `rawBase64` format returns the original HTTP response body, encoded as Base64. The `rawBase64` field holds a bare Base64 string, not a data URI. Read the MIME type from `metadata.contentType`. Request `rawBase64` alone, because the API rejects it together with any other format. The response has no `markdown`, `html`, or `rawHtml` field, and it holds only the one file at that URL, not CSS, images, or other sub-resources.
+### Markdown format options
+
+You can pass `"markdown"` as a string or configure it as an object:
+
+```json
+{
+  "url": "https://docs.firecrawl.dev",
+  "formats": [
+    {
+      "type": "markdown",
+      "includeLinks": false,
+      "includeImages": false,
+      "sourcePreference": ["markdown-direct", "html-conversion"]
+    }
+  ]
+}
+```
+
+- `includeLinks` (default `true`): set to `false` to strip link destinations while keeping visible link text.
+- `includeImages` (default `true`): set to `false` to omit Markdown image references.
+- `sourcePreference`: ordered list of `"markdown-direct"` and `"html-conversion"`. Putting `"markdown-direct"` first negotiates published Markdown with `Accept: text/markdown`. When set to `["markdown-direct"]` alone and the site does not publish Markdown (`text/markdown`), the API returns HTTP `422` with `SCRAPE_MARKDOWN_NOT_AVAILABLE` instead of silently converting HTML. `metadata.markdownSource` reports which source produced the Markdown.
+
+### Raw Base64 format
+
+The `rawBase64` format returns the original HTTP response body, encoded as Base64. The `rawBase64` field holds a bare Base64 string, not a data URI, and the MIME type is reported in `metadata.contentType`. You can request `rawBase64` alone or combine it with other formats (for example `["rawBase64", "markdown"]` to retrieve both the original PDF, document, or HTML bytes and the parsed Markdown in a single scrape). Inline `rawBase64` responses are subject to the 50 MB file size ceiling. When combined with `checkPromptInjection: true`, the prompt injection check scans the derived Markdown before returning the response. When `redactPII` is enabled, `rawBase64` is omitted with a warning because only Markdown is redacted. A `rawBase64`-only scrape costs 1 credit, except a PDF larger than 10 MB, which bills 1 credit per page like a parsed PDF (see [Billing](/billing)).
+
+## Enriched image extraction
+
+Requesting `formats: ["images"]` or `formats: [{ "type": "images" }]` returns `data.images` as an array of image URL strings (`string[]`).
+
+To extract structured metadata per image or collapse visual duplicates, pass options on the `images` format object:
+
+```json
+{
+  "url": "https://example.com",
+  "formats": [
+    {
+      "type": "images",
+      "detailed": true,
+      "enrich": ["dimensions", "classification", "file"],
+      "dedupe": "visual"
+    }
+  ]
+}
+```
+
+- `detailed`: When `true`, returns `data.imageDetails` containing `{ url, alt }` objects alongside `data.images: string[]`. Automatically enabled when `enrich` is non-empty or when `dedupe: "visual"` is set (unless `detailed: false`).
+- `enrich`: Array of optional per-image enrichments:
+  - `dimensions`: Probes image pixel `width` and `height`.
+  - `classification`: Labels each image as `"photography"`, `"illustration"`, `"logo"`, `"wordmark"`, `"icon"`, `"pattern"`, `"graphic"`, or `"other"`.
+  - `file`: Re-hosts each image to a temporary signed URL in `fileUrl` (24-hour expiry). Cannot be used with `zeroDataRetention` (requests with `zeroDataRetention: true` are rejected, and forced-ZDR teams have `fileUrl` omitted with a warning).
+- `dedupe`: Set to `"visual"` to run perceptual-hash visual deduplication across images and keep the highest-resolution copy in `data.images` (and in `data.imageDetails` unless `detailed: false`; default `"none"`).
+
+Example `imageDetails` output:
+
+```json
+{
+  "images": ["https://example.com/hero-1600.jpg"],
+  "imageDetails": [
+    {
+      "url": "https://example.com/hero-1600.jpg",
+      "alt": "Mountain sunrise",
+      "width": 1600,
+      "height": 900,
+      "classification": "photography",
+      "fileUrl": "https://storage.googleapis.com/..."
+    }
+  ]
+}
+```
 
 ## Extract structured data
 
@@ -211,6 +304,116 @@ When using the `json` format, pass an object inside `formats` with the following
 - `schema`: JSON Schema for the structured output.
 - `prompt`: Optional prompt to help guide extraction when a schema is present or when you prefer light guidance.
 
+## Deterministic CSS parsing and contact extraction
+
+When you already know the DOM structure of the target page or only need contact details and labeled links, you can extract structured data deterministically with zero LLM cost and no extra credit surcharge.
+
+### Declarative CSS rules (`parse`)
+
+Pass `{ "type": "parse", "rules": { ... } }` in `formats` to run CSS selectors against the filtered HTML (`document.html`, respecting `onlyMainContent`, `includeTags`, and `excludeTags`) and return the result in `data.parsed`:
+
+- **Shorthand string rule**: `"h1"` extracts the first match's normalized text, and `"a@href"` extracts the first match's `href` attribute.
+- **Object rule**: `{ "selector": "...", "type": "item" | "list", "output": "text" | "html" | "@<attr>" | { ... } }`, defaulting to `type: "item"` and `output: "text"`. Use `:scope` inside nested rules to read attributes on the matched container element itself.
+- **Missing values**: unmatched scalar or nested items return `null`; unmatched lists return `[]`.
+- **Limits**: up to 5 nesting levels and up to 100 total fields per schema. You may include at most one `parse` format per request.
+
+```bash cURL
+curl -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com/catalog",
+    "formats": [
+      {
+        "type": "parse",
+        "rules": {
+          "heading": "h1",
+          "ctaUrl": "a.cta@href",
+          "products": {
+            "selector": ".product-card",
+            "type": "list",
+            "output": {
+              "id": ":scope@data-id",
+              "name": ".title",
+              "price": ".price",
+              "url": "a@href"
+            }
+          }
+        }
+      }
+    ]
+  }'
+```
+
+Output:
+
+```json
+{
+  "success": true,
+  "data": {
+    "parsed": {
+      "heading": "Featured Catalog",
+      "ctaUrl": "https://example.com/deals",
+      "products": [
+        {
+          "id": "sku-101",
+          "name": "Starter Kit",
+          "price": "$29.00",
+          "url": "https://example.com/catalog/starter-kit"
+        }
+      ]
+    },
+    "metadata": {
+      "statusCode": 200
+    }
+  }
+}
+```
+
+### Contacts and labeled links (`emails`, `phoneNumbers`, `links`)
+
+Request `"emails"`, `"phoneNumbers"`, or `{ "type": "links", "includeText": true }` alongside any other format:
+
+- `emails` returns deduplicated valid email addresses in `data.emails` from `mailto:` links and visible page text, filtering out static asset filenames such as `logo@2x.png`.
+- `phoneNumbers` returns deduplicated international and E.164 phone numbers in `data.phoneNumbers` from `tel:` links and formatted page text.
+- `{ "type": "links", "includeText": true }` keeps `data.links` as `string[]` for full backwards compatibility and adds `data.linksWithText` containing `{ "url": "...", "text": "..." }` entries with resolved absolute URLs and normalized anchor text.
+
+All three helpers run against filtered HTML (`onlyMainContent` defaults to `true`), so set `"onlyMainContent": false` when contact details or links live in site headers or footers.
+
+```bash cURL
+curl -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com/contact",
+    "formats": [
+      "emails",
+      "phoneNumbers",
+      { "type": "links", "includeText": true }
+    ]
+  }'
+```
+
+Output:
+
+```json
+{
+  "success": true,
+  "data": {
+    "emails": ["sales@example.com"],
+    "phoneNumbers": ["+14155550199", "+442079460958"],
+    "links": ["https://example.com/docs", "mailto:sales@example.com"],
+    "linksWithText": [
+      { "url": "https://example.com/docs", "text": "Documentation" },
+      { "url": "mailto:sales@example.com", "text": "Email Sales" }
+    ],
+    "metadata": {
+      "statusCode": 200
+    }
+  }
+}
+```
+
 ## Extract brand identity
 
 ### /scrape (with branding) endpoint
@@ -233,15 +436,16 @@ The branding format returns a comprehensive `BrandingProfile` object with the fo
 
 ### Branding Profile Structure
 
-The `branding` object contains the following properties:
+The `branding` object sits at `data.branding` in the response and contains the following properties:
 
+- `brandName`: The site or brand name
 - `colorScheme`: The detected color scheme (`"light"` or `"dark"`)
-- `logo`: URL of the primary logo
+- `logo`: URL of the primary logo. This can be a `data:` URI when the logo is an inline SVG.
 - `colors`: Object containing brand colors:
   - `primary`, `secondary`, `accent`: Main brand colors
   - `background`, `textPrimary`, `textSecondary`: UI colors
   - `link`, `success`, `warning`, `error`: Semantic colors
-- `fonts`: Array of font families used on the page
+- `fonts`: Array of font objects, each with a `family` and, when detected, a `role` (for example `body` or `heading`)
 - `typography`: Detailed typography information:
   - `fontFamilies`: Primary, heading, and code font families
   - `fontSizes`: Size definitions for headings and body text
@@ -255,10 +459,12 @@ The `branding` object contains the following properties:
   - `buttonPrimary`, `buttonSecondary`: Button styles
   - `input`: Input field styles
 - `icons`: Icon style information
-- `images`: Brand images (logo, favicon, og:image)
+- `images`: Brand images (`logo`, `favicon`, `ogImage`), plus `logoHref` and `logoAlt` when the logo is a link or has alt text
 - `animations`: Animation and transition settings
 - `layout`: Layout configuration (grid, header/footer heights)
 - `personality`: Brand personality traits (tone, energy, target audience)
+
+Every property is optional and appears only when it was detected. Check `success` and `data.metadata.statusCode` before reading `branding`: a failed or blocked fetch returns no `branding`, or branding for an error page, rather than the site's brand.
 
 ### Combining with other formats
 
@@ -305,6 +511,9 @@ The `product` object contains the following properties:
 - `description`: The product description (optional)
 - `variants`: Array of product variants. Pricing, availability, and images live on each variant — a single-SKU product still returns exactly one variant carrying these. Each variant has:
   - `id`, `sku`, `title`: variant identifiers and label (all optional)
+  - `gtin`: the variant's Global Trade Item Number (GTIN-8, 12, 13 or 14), when the page publishes one (optional)
+  - `mpn`: the manufacturer part number, when the page publishes one (optional)
+  - `condition`: one of `"new"`, `"used"`, `"refurbished"` or `"damaged"`, when the page states it (optional)
   - `values`: a map of option name to value, e.g. `{ "color": "Charcoal" }` (optional)
   - `price`: the current price object (optional):
     - `amount`: The numeric price value
@@ -313,9 +522,24 @@ The `product` object contains the following properties:
   - `sale`: present only when the variant is discounted (optional). Contains:
     - `originalPrice`: The original (pre-discount) price, same shape as `price`
   - `availability`: availability information, always present on a variant:
-    - `inStock`: Whether the variant is in stock
+    - `inStock`: `true` when the page says the variant is in stock, `false` when it says it is out of stock, and `null` when the page doesn't state stock
     - `text`: The raw availability text from the page (optional)
-  - `images`: array of variant images, each with a `url` and optional `alt` text (optional)
+  - `images`: array of variant images, each with a `url` and optional `alt` text (optional). Pass `{ "type": "product", "dedupeImages": true }` in `formats` to visually deduplicate each variant's images and keep the highest-resolution copy (default `false`).
+
+<Note>
+  Treat `inStock: null` as unknown, not as out of stock. SDK versions older than the ones below keep receiving `true` or `false` for unknown stock, as they did before, so existing code keeps working. Upgrade to receive `null`:
+
+  - Python `firecrawl-py` 4.59.0
+  - JavaScript `@mendable/firecrawl-js` 4.57.0
+  - Java `firecrawl-java` 1.19.0
+  - Go 1.17.0
+  - Rust 2.22.0
+  - Ruby `firecrawl-sdk` 1.18.0
+  - PHP `firecrawl/firecrawl-sdk` 1.17.0
+  - .NET 1.16.0
+
+  Other requests, such as raw HTTP calls, receive `null`. A tool built on one of these SDKs follows that SDK's version.
+</Note>
 
 ### How product extraction works
 
@@ -373,6 +597,21 @@ The `video` format extracts best-quality video from supported websites (e.g. You
 
 </CodeGroup>
 
+### Capping the resolution
+
+By default the `video` format returns the best quality available. To get a smaller file, pass the format as an object with `maxResolution`:
+
+```json
+{
+  "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+  "formats": [{ "type": "video", "maxResolution": "480p" }]
+}
+```
+
+`maxResolution` takes one of these presets: `144p`, `240p`, `360p`, `480p`, `720p`, `1080p`, `1440p` or `2160p`. Any other value returns a `400` error. Firecrawl downloads the highest rendition at or below the cap. If the video has no rendition at or below the cap, you get the smallest rendition available instead. The cost is the same 5 credits per page with or without a cap.
+
+In the SDKs, pass `{ type: "video", maxResolution: "480p" }` in Node, or `VideoFormat(max_resolution="480p")` (or `{"type": "video", "max_resolution": "480p"}`) in Python.
+
 <span id="question-format" />
 
 ## Question format
@@ -412,6 +651,7 @@ Use the `highlights` format to find relevant source text from the page. Firecraw
 Options inside the format object:
 
 - `query` (required for `type: "highlights"`): the source-text selection request. Maximum 10,000 characters.
+- `maxCharacters` (optional): integer between `100` and `20000` to cap the returned excerpt length on clean paragraph, sentence, or word boundaries. Omit to preserve the full selected highlights.
 
 You can combine `highlights` with other formats — for example, request `markdown` and `highlights` together to get page content and source text in a single call.
 
@@ -469,6 +709,39 @@ It is important to almost always use the `wait` action before/after executing ot
 
 For workflows that require richer browser control after scraping, such as authenticated sessions, multi-step navigation, or a live view of the page, we recommend [Interact](/features/interact) over extending the actions array.
 
+### Scroll action options and action outcomes
+
+The `scroll` action supports directional, distance, and repeated scroll controls:
+
+- `direction`: `"up"`, `"down"`, `"left"`, or `"right"` (default `"down"`).
+- `amount`: pixel distance (`1`–`100000`), `"viewport"`, or `"max"`.
+- `maxScrolls`: maximum number of repeated scroll gestures (`1`–`50`, default `1`). Firecrawl stops early when the scroll position and content size stop changing.
+- `selector`: optional CSS selector for a scrollable container element.
+
+Responses for requests with `actions` also include `actions.outcomes`, an array of per-action execution metadata entries (`index`, `type`, `status`: `"applied" | "failed" | "skipped"`, `durationMs`, and optional `error`), alongside existing `screenshots`, `scrapes`, `javascriptReturns`, and `pdfs` fields.
+
+## Partial results on timeout
+
+By default (`timeoutBehavior: "fail"`), a scrape that exceeds `timeout` fails with HTTP `408`. Set `timeoutBehavior: "return-partial"` when you want Firecrawl to return captured base content (such as `markdown`, `html`, `links`, `images`, and `metadata`) if a secondary format like `json`, `summary`, `highlights`, or `screenshot` times out.
+
+When a partial result is returned:
+
+- `metadata.partial` is set to `true`.
+- `metadata.timedOutFormats` lists the formats that timed out (for example `["json"]` or `["screenshot"]`).
+- `warning` describes which secondary format(s) timed out.
+
+```bash cURL
+curl -s -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com",
+    "formats": ["markdown", "summary"],
+    "timeout": 15000,
+    "timeoutBehavior": "return-partial"
+  }'
+```
+
 ## Location and Language
 
 Specify country and preferred languages to get relevant content based on your target location and language preferences.
@@ -492,14 +765,78 @@ To use the location and language settings, include the `location` object in your
 
 For more details about supported locations, refer to the [Proxies documentation](/features/proxies).
 
+## Page rendering and capture controls
+
+Fine-tune how the browser renders and captures a page before converting it to markdown, HTML, or screenshots:
+
+- **`viewport`**: Set top-level browser dimensions (`{ width, height }`, width `240`–`7680`, height `240`–`4320`) applied to the entire scrape, including responsive layout, CSS media queries, HTML, markdown, and screenshots.
+- **`colorScheme`**: Emulate `prefers-color-scheme` (`"light"` or `"dark"`) before page load and capture.
+- **`waitFor`**: Pass either a delay in milliseconds (`0`–`60000`) or a CSS selector string (such as `"#content"`, up to 2048 characters) to wait for an element to appear without constructing an `actions` array.
+- **`dismissCookies` / `dismissPopups`**: Optionally dismiss cookie consent banners (`dismissCookies: true`) and modal/popup overlays (`dismissPopups: true`) before running actions and capturing content.
+- **`includeFrames`**: Control iframe inlining into captured HTML and markdown. Use `"auto"` to keep content-bearing iframes (embedded docs, job boards, articles) while skipping ads, analytics, captchas, and widget iframes; `true` to inline all accessible iframes; or `false` to skip iframe inlining.
+
+<CodeGroup>
+
+```python Python
+from firecrawl import Firecrawl
+
+firecrawl = Firecrawl(api_key="fc-YOUR_API_KEY")
+
+doc = firecrawl.scrape(
+    "https://example.com",
+    formats=["markdown", "screenshot"],
+    viewport={"width": 1280, "height": 720},
+    color_scheme="dark",
+    wait_for="h1",
+    dismiss_cookies=True,
+    dismiss_popups=True,
+    include_frames="auto",
+)
+```
+
+```js Node
+import { Firecrawl } from "firecrawl";
+
+const firecrawl = new Firecrawl({ apiKey: "fc-YOUR-API-KEY" });
+
+const doc = await firecrawl.scrape("https://example.com", {
+  formats: ["markdown", "screenshot"],
+  viewport: { width: 1280, height: 720 },
+  colorScheme: "dark",
+  waitFor: "h1",
+  dismissCookies: true,
+  dismissPopups: true,
+  includeFrames: "auto",
+});
+```
+
+```bash cURL
+curl -s -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com",
+    "formats": ["markdown", "screenshot"],
+    "viewport": { "width": 1280, "height": 720 },
+    "colorScheme": "dark",
+    "waitFor": "h1",
+    "dismissCookies": true,
+    "dismissPopups": true,
+    "includeFrames": "auto"
+  }'
+```
+
+</CodeGroup>
+
 ## Caching and maxAge
 
 To make requests faster, Firecrawl serves results from cache by default when a recent copy is available.
 
 - **Default freshness window**: `maxAge = 172800000` ms (2 days). If a cached page is newer than this, it’s returned instantly; otherwise, the page is scraped and then cached.
+- **Soft maximum**: `maxAge` is capped at `604800000` ms (7 days). Values above 7 days are silently coerced to 7 days rather than failing the request, except in [lockdown mode](/features/lockdown).
 - **Performance**: This can speed up scrapes by up to 5x when data doesn’t need to be ultra-fresh.
 - **Always fetch fresh**: Set `maxAge` to `0`. Note that this bypasses the cache entirely, so every request goes through the full scraping pipeline, meaning that the request will take longer to complete and is more likely to fail. Use a non-zero `maxAge` if freshness on every request is not critical.
-- **Avoid storing**: Set `storeInCache` to `false` if you don’t want Firecrawl to cache/store results for this request.
+- **Skip caching**: Set `storeInCache` to `false` to keep the result of this request out of the cache, so it is never served to later requests. The request and its result still appear in your [activity logs](https://www.firecrawl.dev/app/logs). To keep page content from being stored at all, use [Zero Data Retention](#zero-data-retention-zdr).
 - **Cache-only lookup**: Set `minAge` to perform a cache-only lookup without triggering a fresh scrape. The value is in milliseconds and specifies the minimum age the cached data must be. If no cached data is found, a `404` with error code `SCRAPE_NO_CACHED_DATA` is returned. Set `minAge` to `1` to accept any cached data regardless of age.
 - **Change tracking**: Requests that include `changeTracking` bypass the cache, so `maxAge` is ignored.
 - **Credits**: Cached results still cost 1 credit per page. Caching improves speed, not credit usage.
@@ -620,24 +957,33 @@ curl -X POST https://api.firecrawl.dev/v2/scrape \
 </CodeGroup>
 
 - The response has one item for each call in `data.alexandria`. Each item has `data` or an `error`. Examine each item, because one call can fail when the request succeeds.
-- Send an array of up to 10 calls to run them in one request. You cannot use `alexandria` together with `url` or other scrape options.
+- Send an array of up to 20 calls to run them in one request. You cannot use `alexandria` together with `url` or other scrape options.
 - Each call costs the price listed on its tool. `data.creditsCost` shows the total.
-- To retry, send the same `x-request-id` header with the same body. A completed request replays its result and does not run again. Without this header, a retry is a new charge. This replay applies to `alexandria` calls only. A URL scrape that a third-party data provider serves (for example, a LinkedIn URL) is charged on every request, so a retry pays the full cost of its provider steps again: 30 credits when Apollo is first in your order and has the record.
+- To retry, send the same `x-request-id` header with the same body. A completed request replays its result and does not run again. Without this header, a retry is a new charge. This replay applies to `alexandria` calls only. A URL scrape that a third-party data provider serves (for example, a LinkedIn URL) is charged on every request, so a retry pays the full cost of its provider steps again: {providerCost["apollo/people/match"]} for a LinkedIn profile when Apollo is first in your order and has the record. See [Provider-routed URLs](/billing#provider-routed-urls) for each provider's price.
 - Some providers need an org admin to accept their terms first. Then the request fails with [`THIRD_PARTY_DATA_TERMS_REQUIRED`](/api-reference/errors).
 
 To find tools for the page that you scrape, add `domainTools: true` to an ordinary URL scrape. Matching tools come back in `data.tools`. See [Alexandria](/features/alexandria#pricing-and-access) for pricing and access.
 
 ## Provider-routed URLs
 
-Firecrawl doesn't scrape LinkedIn. Instead, a scrape of a LinkedIn person profile (`linkedin.com/in/<handle>`) or company page (`linkedin.com/company/<slug>`) is answered by third-party data providers. Country and mobile subdomains such as `uk.linkedin.com` and `m.linkedin.com` route the same way. The response is an ordinary scrape document: `markdown` holds the provider's record, and [`data.metadata.provider`](#response-metadata-and-status-codes) names the provider that served it. Batch scrape routes these URLs the same way.
+Some URLs are answered by licensed third-party data providers instead of direct web scraping across `/scrape`, `/batch/scrape`, and `/search` with `scrapeOptions`:
 
-- **Setup**: an org admin turns on enrichment and chooses providers, in order, in the dashboard's enrichment settings. Some providers also need their terms accepted first ([`THIRD_PARTY_DATA_TERMS_REQUIRED`](/api-reference/errors)).
-- **First match wins**: providers are tried in the saved order. The first one that returns a record answers the request, and the rest don't run. A provider with no record for the URL passes to the next one. When none has a record, the request fails with `THIRD_PARTY_DATA_NOT_FOUND` (404).
-- **Only the page itself**: a profile or company root page is served, not the pages under it. A company's `/company/<slug>/about` page is served as the company record. Other sub-pages such as `/in/<handle>/details/experience` or `/company/<slug>/jobs` fail with `THIRD_PARTY_DATA_UNSUPPORTED_URL` (400).
-- **Options that turn routing off**: these URLs can't be served with `actions`, `profile`, `minAge`, `zeroDataRetention`, `lockdown`, `redactPII`, or any format other than `markdown`, `html`, `rawHtml`, `links`, `images`, `json`, `summary`, `question`, `highlights` and `query`. Such a request fails with `THIRD_PARTY_DATA_UNSUPPORTED_OPTION` (400), and `error` names the option. Remove it and send the request again. If your team's policy enforces zero data retention, these URLs can't be served. Page rendering options such as `headers`, `waitFor`, `mobile`, `location`, `proxy`, `includeTags` and `excludeTags` are ignored for these URLs.
-- **Billing**: the request costs the sum of the credits its provider steps charged (`metadata.provider.creditsCost`, broken down in `steps`), in place of the 1-credit scrape base. A provider with no record charges nothing, so a request normally costs the price of the provider that matched. Format surcharges such as `json` still apply. Every request is charged, because `x-request-id` doesn't replay URL scrapes. See [Billing](/billing#provider-routed-urls) for prices.
+- **LinkedIn profiles and company pages** (`linkedin.com/in/<handle>`, `linkedin.com/company/<slug>`, including country and mobile subdomains such as `uk.linkedin.com` and `m.linkedin.com`)
+- **LinkedIn posts and Pulse articles** (`linkedin.com/posts/…`, `linkedin.com/feed/update/…`, `linkedin.com/pulse/…`)
+- **Instagram profiles, posts, and reels** (`instagram.com/<handle>`, `/p/…`, `/reel/…`)
+- **TikTok video pages** (`tiktok.com/@<handle>/video/<id>`)
+- **X / Twitter posts and profiles** (`x.com`, `twitter.com`, and `mobile.twitter.com`)
 
-If enrichment is off, or none of the saved providers can serve the URL, the request fails with `THIRD_PARTY_DATA_ENRICHMENT_NOT_ENABLED` (403). See [Errors](/api-reference/errors) for every code.
+The response is an ordinary scrape document: `markdown` holds the provider's record, and [`data.metadata.provider`](#response-metadata-and-status-codes) names the provider that served it and the credits billed (`creditsCost`).
+
+- **Default routing and settings**: provider-routed URLs run automatically by default with no separate setup required. For LinkedIn profile and company pages, teams with no saved enrichment configuration use the default provider order automatically; an org admin can customize the provider order or turn enrichment off in the dashboard's enrichment settings. Providers that require terms acceptance still return [`THIRD_PARTY_DATA_TERMS_REQUIRED`](/api-reference/errors) until accepted.
+- **First match wins**: when multiple providers are configured in a waterfall, they are tried in order. The first one that returns a record answers the request, and the rest don't run. A provider with no record passes to the next one. When none has a record, the request fails with `THIRD_PARTY_DATA_NOT_FOUND` (404) and costs nothing.
+- **Supported paths**: for LinkedIn profiles and companies, only the root page (and `/company/<slug>/about`) is served; other sub-pages such as `/in/<handle>/details/experience` or `/company/<slug>/jobs` fail with `THIRD_PARTY_DATA_UNSUPPORTED_URL` (400). For TikTok, only `/@<handle>/video/<id>` pages route through providers.
+- **Options that turn routing off**: these URLs can't be served with `actions`, `profile`, `minAge`, `zeroDataRetention`, `lockdown`, `redactPII`, or any format other than `markdown`, `html`, `rawHtml`, `links`, `images`, `json`, `summary`, `question`, `highlights` and `query`. Such a request fails with `THIRD_PARTY_DATA_UNSUPPORTED_OPTION` (400), and `error` names the option. If your team's policy enforces zero data retention, these URLs aren't routed through providers. Page rendering options such as `headers`, `waitFor`, `mobile`, `location`, `proxy`, `includeTags` and `excludeTags` are ignored for these URLs.
+- **Search `scrapeOptions`**: `/search` with `scrapeOptions` routes matching result URLs through providers even when `sources: ["web"]` is set. Pass domains in `excludeDomains` if you want `/search` to omit provider-routed sites.
+- **Billing**: the request costs the sum of the credits its provider steps charged (`metadata.provider.creditsCost`, broken down in `steps`), in place of the 1-credit scrape base. Providers that return no record normally charge nothing, and format surcharges such as `json` still apply. Every request is charged, because `x-request-id` doesn't replay URL scrapes. See [Billing](/billing#provider-routed-urls) for current prices.
+
+If your org has explicitly turned enrichment off, or none of your saved providers can serve a LinkedIn profile/company URL, the request fails with `THIRD_PARTY_DATA_ENRICHMENT_NOT_ENABLED` (403). See [Errors](/api-reference/errors) for every code.
 
 ## Batch scraping multiple URLs
 
@@ -696,12 +1042,14 @@ curl -X POST https://api.firecrawl.dev/v2/scrape \
   }'
 ```
 
-ZDR is available on Enterprise plans and must be enabled for your team. Visit [firecrawl.dev/enterprise](https://www.firecrawl.dev/enterprise) to get started.
+ZDR is available on Enterprise plans and must be enabled for your team. Visit [firecrawl.dev/enterprise](https://www.firecrawl.dev/enterprise) to get started. If your team has ZDR turned on for every request, Firecrawl applies it automatically and you don't need to set `zeroDataRetention`.
+
+ZDR also covers searches. See [Search ZDR](/features/search#zero-data-retention-zdr) for the `enterprise` parameter.
 
 ZDR adds **1 additional credit per page** on top of the base scrape cost.
 
 <Note>
-Screenshots are not available in ZDR mode. Because screenshots require uploading to persistent storage, they are incompatible with the ZDR guarantee. Requests that include both `zeroDataRetention: true` and a `screenshot` format will return an error.
+Screenshots are the one exception to ZDR's no-retention rule. A ZDR screenshot (including screenshots and PDFs from `actions`) is stored in a separate short-lived bucket, and the URL Firecrawl returns expires after 24 hours. The file is deleted automatically shortly after that, typically within a day. Download it within 24 hours if you need to keep it.
 </Note>
 
 > Are you an AI agent that needs a Firecrawl API key? See [firecrawl.dev/agent-onboarding/SKILL.md](https://www.firecrawl.dev/agent-onboarding/SKILL.md) for automated onboarding instructions.

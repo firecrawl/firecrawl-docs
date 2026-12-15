@@ -21,9 +21,9 @@ Firecrawl sends webhook events at each stage of a job's lifecycle, so you can tr
 | `batch_scrape.started` | Batch scrape job begins processing |
 | `batch_scrape.page` | A URL is scraped during a batch scrape |
 | `batch_scrape.completed` | All URLs in the batch have been processed |
-| `extract.started` | Extract job begins processing |
-| `extract.completed` | Extraction finishes successfully |
-| `extract.failed` | Extraction fails |
+| `extract.started` | *(Deprecated)* Extract job begins processing |
+| `extract.completed` | *(Deprecated)* Extraction finishes successfully |
+| `extract.failed` | *(Deprecated)* Extraction fails |
 | `agent.started` | Agent job begins processing |
 | `agent.action` | Agent executes a tool (scrape, search, etc.) |
 | `agent.completed` | Agent finishes successfully |
@@ -41,6 +41,7 @@ All webhook events share this structure:
   "success": true,
   "type": "crawl.page",
   "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "f1e2d3c4-0000-0000-0000-000000000001",
   "data": [...],
   "metadata": {}
 }
@@ -51,6 +52,7 @@ All webhook events share this structure:
 | `success`  | boolean | Whether the operation succeeded           |
 | `type`     | string  | Event type (e.g. `crawl.page`)            |
 | `id`       | string  | Job ID                                    |
+| `webhookId` | string | Unique ID for this webhook delivery. Sent with crawl, batch scrape, extract, and monitor events |
 | `data`     | array or object | Event-specific data (see examples below)  |
 | `metadata` | object  | Custom metadata from your webhook config  |
 | `error`    | string  | Error message (when `success` is `false`) |
@@ -66,6 +68,7 @@ Sent when the crawl job begins processing.
   "success": true,
   "type": "crawl.started",
   "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "f1e2d3c4-0000-0000-0000-000000000002",
   "data": [],
   "metadata": {}
 }
@@ -80,6 +83,7 @@ Sent for each page scraped. The `data` array contains the page content and metad
   "success": true,
   "type": "crawl.page",
   "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "f1e2d3c4-0000-0000-0000-000000000003",
   "data": [
     {
       "markdown": "# Page content...",
@@ -102,6 +106,26 @@ Sent for each page scraped. The `data` array contains the page content and metad
 }
 ```
 
+If a page fails to scrape, `crawl.page` is sent with `success: false`, the failure reason in `error`, and only the page URL in `metadata.sourceURL`:
+
+```json
+{
+  "success": false,
+  "type": "crawl.page",
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "f1e2d3c4-0000-0000-0000-000000000011",
+  "data": [
+    {
+      "metadata": {
+        "sourceURL": "https://example.com/page"
+      }
+    }
+  ],
+  "error": "Request timed out",
+  "metadata": {}
+}
+```
+
 ### `crawl.completed`
 
 Sent when the crawl job finishes and all pages have been processed.
@@ -111,10 +135,15 @@ Sent when the crawl job finishes and all pages have been processed.
   "success": true,
   "type": "crawl.completed",
   "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "f1e2d3c4-0000-0000-0000-000000000004",
   "data": [],
   "metadata": {}
 }
 ```
+
+<Note>
+  There is no `crawl.failed` event. `crawl.completed` is the terminal event for every crawl that starts, including crawls where some or all pages failed and crawls cancelled with [`DELETE /v2/crawl/{id}`](/api-reference/endpoint/crawl-delete). Its `success` is always `true`, so it does not tell you whether pages failed. To check the outcome, call [`GET /v2/crawl/{id}`](/api-reference/endpoint/crawl-get) for the final `status` (`completed`, `cancelled`, or `failed`) and [`GET /v2/crawl/{id}/errors`](/api-reference/endpoint/crawl-get-errors) for failed URLs, or track `crawl.page` events with `success: false`. A request rejected when you call `POST /v2/crawl`, for example for insufficient credits or an invalid URL, returns an error in the response and sends no webhook.
+</Note>
 
 ## Batch Scrape Events
 
@@ -127,6 +156,7 @@ Sent when the batch scrape job begins processing.
   "success": true,
   "type": "batch_scrape.started",
   "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "f1e2d3c4-0000-0000-0000-000000000005",
   "data": [],
   "metadata": {}
 }
@@ -141,6 +171,7 @@ Sent for each URL scraped. The `data` array contains the page content and metada
   "success": true,
   "type": "batch_scrape.page",
   "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "f1e2d3c4-0000-0000-0000-000000000006",
   "data": [
     {
       "markdown": "# Page content...",
@@ -172,10 +203,13 @@ Sent when all URLs in the batch have been processed.
   "success": true,
   "type": "batch_scrape.completed",
   "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "f1e2d3c4-0000-0000-0000-000000000007",
   "data": [],
   "metadata": {}
 }
 ```
+
+As with crawls, there is no `batch_scrape.failed` event. Failed URLs arrive as `batch_scrape.page` events with `success: false` and an `error`, and `batch_scrape.completed` is always sent with `success: true`. Use [`GET /v2/batch/scrape/{id}/errors`](/api-reference/endpoint/batch-scrape-get-errors) to list failed URLs.
 
 ## Monitor Events
 
@@ -193,7 +227,11 @@ Sent when a monitor check finishes. The `data` object contains check status and 
 
 `success` is `true` when the check completed without page errors. For partial or failed checks, `success` is `false` and `error` may contain a message.
 
-## Extract Events
+## Extract Events (Deprecated)
+
+<Warning>
+  `/extract` is deprecated and shutting down (removed for free plans on December 10, 2026; permanent removal on December 17, 2026, 15:00 UTC). For new webhook integrations, use [Agent Events](#agent-events) (or [Batch Scrape Events](#batch-scrape-events) for per-page extraction across known URLs); for a single known page, use synchronous `POST /v2/scrape` with JSON mode without webhooks. See [Migrating from /extract](/migrating-from-extract).
+</Warning>
 
 ### `extract.started`
 
@@ -204,6 +242,7 @@ Sent when the extract job begins processing.
   "success": true,
   "type": "extract.started",
   "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "f1e2d3c4-0000-0000-0000-000000000008",
   "data": [],
   "metadata": {}
 }
@@ -218,6 +257,7 @@ Sent when extraction finishes successfully. The `data` array contains the extrac
   "success": true,
   "type": "extract.completed",
   "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "f1e2d3c4-0000-0000-0000-000000000009",
   "data": [
     {
       "success": true,
@@ -244,6 +284,7 @@ Sent when extraction fails. The `error` field contains the failure reason.
   "success": false,
   "type": "extract.failed",
   "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "f1e2d3c4-0000-0000-0000-000000000010",
   "data": [],
   "error": "Failed to extract data: timeout exceeded",
   "metadata": {}
