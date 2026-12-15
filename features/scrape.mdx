@@ -178,9 +178,9 @@ You can now choose what formats you want your output in. You can specify multipl
 - Phone numbers (`phoneNumbers`) - extract deduplicated international and E.164 phone numbers from `tel:` links and visible text
 - Parse (`parse`, with `rules`) - deterministic CSS rule parser returning structured JSON in `parsed` without an LLM call
 - JSON (`json`) - structured output
-- Images (`images`) - extract all image URLs from the page
+- Images (`images`) - extract all image URLs from the page, with optional enrichment (`detailed`, `enrich`: `dimensions`, `classification`, `file`, and `dedupe: "visual"`) returning structured metadata in `imageDetails`
 - Branding (`branding`) - extract brand identity and design system
-- Product (`product`) - extract a structured product (title, price, availability, variants) from product pages
+- Product (`product`, with optional `dedupeImages`) - extract a structured product (title, price, availability, variants) from product pages
 - Audio (`audio`) - extract MP3 audio from supported video URLs, e.g. YouTube (returns a signed GCS URL, expires after 1 hour)
 - Video (`video`) - extract video from supported video URLs, e.g. YouTube, at best quality or capped with `maxResolution` (returns a signed GCS URL, expires after 1 hour)
 - Query (`query`, with `prompt` and optional `mode`) - ask a natural-language question about the page; the answer is returned in the `answer` field
@@ -212,6 +212,51 @@ You can pass `"markdown"` as a string or configure it as an object:
 ### Raw Base64 format
 
 The `rawBase64` format returns the original HTTP response body, encoded as Base64. The `rawBase64` field holds a bare Base64 string, not a data URI, and the MIME type is reported in `metadata.contentType`. You can request `rawBase64` alone or combine it with other formats (for example `["rawBase64", "markdown"]` to retrieve both the original PDF, document, or HTML bytes and the parsed Markdown in a single scrape). Inline `rawBase64` responses are subject to the 50 MB file size ceiling. When combined with `checkPromptInjection: true`, the prompt injection check scans the derived Markdown before returning the response. When `redactPII` is enabled, `rawBase64` is omitted with a warning because only Markdown is redacted. A `rawBase64`-only scrape costs 1 credit, except a PDF larger than 10 MB, which bills 1 credit per page like a parsed PDF (see [Billing](/billing)).
+
+## Enriched image extraction
+
+Requesting `formats: ["images"]` or `formats: [{ "type": "images" }]` returns `data.images` as an array of image URL strings (`string[]`).
+
+To extract structured metadata per image or collapse visual duplicates, pass options on the `images` format object:
+
+```json
+{
+  "url": "https://example.com",
+  "formats": [
+    {
+      "type": "images",
+      "detailed": true,
+      "enrich": ["dimensions", "classification", "file"],
+      "dedupe": "visual"
+    }
+  ]
+}
+```
+
+- `detailed`: When `true`, returns `data.imageDetails` containing `{ url, alt }` objects alongside `data.images: string[]`. Automatically enabled when `enrich` is non-empty or when `dedupe: "visual"` is set (unless `detailed: false`).
+- `enrich`: Array of optional per-image enrichments:
+  - `dimensions`: Probes image pixel `width` and `height`.
+  - `classification`: Labels each image as `"photography"`, `"illustration"`, `"logo"`, `"wordmark"`, `"icon"`, `"pattern"`, `"graphic"`, or `"other"`.
+  - `file`: Re-hosts each image to a temporary signed URL in `fileUrl` (24-hour expiry). Cannot be used with `zeroDataRetention` (requests with `zeroDataRetention: true` are rejected, and forced-ZDR teams have `fileUrl` omitted with a warning).
+- `dedupe`: Set to `"visual"` to run perceptual-hash visual deduplication across images and keep the highest-resolution copy in `data.images` (and in `data.imageDetails` unless `detailed: false`; default `"none"`).
+
+Example `imageDetails` output:
+
+```json
+{
+  "images": ["https://example.com/hero-1600.jpg"],
+  "imageDetails": [
+    {
+      "url": "https://example.com/hero-1600.jpg",
+      "alt": "Mountain sunrise",
+      "width": 1600,
+      "height": 900,
+      "classification": "photography",
+      "fileUrl": "https://storage.googleapis.com/..."
+    }
+  ]
+}
+```
 
 ## Extract structured data
 
@@ -479,7 +524,7 @@ The `product` object contains the following properties:
   - `availability`: availability information, always present on a variant:
     - `inStock`: `true` when the page says the variant is in stock, `false` when it says it is out of stock, and `null` when the page doesn't state stock
     - `text`: The raw availability text from the page (optional)
-  - `images`: array of variant images, each with a `url` and optional `alt` text (optional)
+  - `images`: array of variant images, each with a `url` and optional `alt` text (optional). Pass `{ "type": "product", "dedupeImages": true }` in `formats` to visually deduplicate each variant's images and keep the highest-resolution copy (default `false`).
 
 <Note>
   Treat `inStock: null` as unknown, not as out of stock. SDK versions older than the ones below keep receiving `true` or `false` for unknown stock, as they did before, so existing code keeps working. Upgrade to receive `null`:
