@@ -3,7 +3,7 @@ title: "Scrape"
 description: "Turn any URL into clean Markdown or structured data"
 og:title: "Scrape | Firecrawl"
 og:description: "Turn any URL into clean Markdown or structured data"
-last-reviewed: "2026-12-07"
+last-reviewed: "2026-12-14"
 ---
 
 import InstallationPython from "/snippets/v2/installation/python.mdx";
@@ -70,6 +70,8 @@ Scrape turns any URL into clean Markdown or structured data for AI agents, inclu
 - Handles dynamic content: dynamic websites, js-rendered sites, PDFs, images
 - Outputs clean markdown, structured data, screenshots or html.
 
+To read a page as Markdown in your browser, use the [Scrape URL shortcut](/url-shortcuts#scrape-a-page).
+
 For details, see the [Scrape Endpoint API Reference](https://docs.firecrawl.dev/api-reference/endpoint/scrape).
 
 <PlaygroundCTA />
@@ -123,6 +125,14 @@ For more details about the parameters, refer to the [API Reference](https://docs
 doc = firecrawl.scrape("https://example.com/report.pdf", formats=["markdown"])
 print(doc.markdown)
 ```
+
+PDF parsing bills 1 credit per page. To parse only the first pages of a long PDF, set `maxPages` with the `parsers` option. The same parser object also accepts `pages: true` for per-page markdown, `blocks: true` for layout blocks, and `pageMarkers: true` to mark page breaks in `markdown`. All three default to `false`:
+
+```json
+"parsers": [{ "type": "pdf", "maxPages": 10 }]
+```
+
+See [PDF parsing](/advanced-scraping-guide#pdf-parsing) for every parser option. Documents larger than 50 MB fail with HTTP `422` and `SCRAPE_UNSUPPORTED_FILE_ERROR`, and retrying returns the same error.
 </Tip>
 
 <Info>
@@ -146,28 +156,199 @@ So the reliable pattern is: first confirm the request succeeded (HTTP `200` + `s
 
 `data.metadata.provider` is set when a third-party data provider served the URL (see [Provider-routed URLs](#provider-routed-urls)): `id` is the provider that returned the data, `creditsCost` is what that access cost, and `steps` lists each provider tried, in order, with its status (`matched`, `not_found`, `error`) and credits.
 
+HTML pages also populate structured document metadata on `data.metadata` when present:
+
+- `canonicalUrl`: resolved absolute URL from `<link rel="canonical">`.
+- `author`: author name from `<meta name="author">`, Open Graph, or article metadata.
+- `alternates`: resolved `<link rel="alternate">` entries (`href`, plus optional `hreflang`, `type`, and `title`).
+- `headings`: `h1`–`h6` headings (`{ level, text }`) in document order from the full page before `onlyMainContent` / tag filtering, whitespace-collapsed, truncated to 1,000 characters each and capped at 500 headings.
+- `jsonLd`: parsed `<script type="application/ld+json">` JSON-LD objects (malformed blocks are ignored and total payload size is bounded).
+- `markdownSource`: reports whether `markdown` came directly from a published Markdown response (`"markdown-direct"`) or from HTML conversion (`"html-conversion"`).
+
 ## Scrape Formats
 
 You can now choose what formats you want your output in. You can specify multiple output formats. Supported formats are:
 
-- Markdown (`markdown`)
+- Markdown (`markdown`, or `{ type: "markdown", includeLinks?, includeImages?, sourcePreference? }`)
 - Summary (`summary`)
 - HTML (`html`) - cleaned version of the page's HTML
 - Raw HTML (`rawHtml`) - unmodified HTML as received from the page
-- Raw Base64 (`rawBase64`) - Base64-encoded original HTTP response body; must be the only format in the request
-- Screenshot (`screenshot`, with options like `fullPage`, `quality`, `viewport`) — screenshot URLs expire after 24 hours
-- Links (`links`)
+- Raw Base64 (`rawBase64`) - Base64-encoded original HTTP response body; can be requested alone or combined with other formats such as `markdown` or `html`
+- Screenshot (`screenshot`, with options like `fullPage`, `selector`, `clip`, `format`, `quality`, `viewport`, `settleAnimations`) — screenshot URLs expire after 24 hours
+- Links (`links`, or `{ "type": "links", "includeText": true }` to also return `linksWithText` with resolved URLs and anchor text)
+- Emails (`emails`) - extract deduplicated valid email addresses from `mailto:` links and visible text
+- Phone numbers (`phoneNumbers`) - extract deduplicated international and E.164 phone numbers from `tel:` links and visible text
+- Parse (`parse`, with `rules`) - deterministic CSS rule parser returning structured JSON in `parsed` without an LLM call
 - JSON (`json`) - structured output
-- Images (`images`) - extract all image URLs from the page
+- Images (`images`) - extract all image URLs from the page, with optional enrichment (`detailed`, `enrich`: `dimensions`, `classification`, `file`, and `dedupe: "visual"`) returning structured metadata in `imageDetails`
 - Branding (`branding`) - extract brand identity and design system
-- Product (`product`) - extract a structured product (title, price, availability, variants) from product pages
+- Product (`product`, with optional `dedupeImages`) - extract a structured product (title, price, availability, variants) from product pages
 - Audio (`audio`) - extract MP3 audio from supported video URLs, e.g. YouTube (returns a signed GCS URL, expires after 1 hour)
 - Video (`video`) - extract video from supported video URLs, e.g. YouTube, at best quality or capped with `maxResolution` (returns a signed GCS URL, expires after 1 hour)
+- Network (`{ "type": "network", "urls": [...] }`) - capture matching background network responses (`fetch`, XHR, document, script, iframe) into `data.network`
 - Query (`query`, with `prompt` and optional `mode`) - ask a natural-language question about the page; the answer is returned in the `answer` field
 
 Output keys will match the format you choose.
 
-The `rawBase64` format returns the original HTTP response body, encoded as Base64. The `rawBase64` field holds a bare Base64 string, not a data URI. Read the MIME type from `metadata.contentType`. Request `rawBase64` alone, because the API rejects it together with any other format. The response has no `markdown`, `html`, or `rawHtml` field, and it holds only the one file at that URL, not CSS, images, or other sub-resources. A `rawBase64` scrape costs 1 credit, except a PDF larger than 10 MB, which bills 1 credit per page like a parsed PDF (see [Billing](/billing)).
+### Markdown format options
+
+You can pass `"markdown"` as a string or configure it as an object:
+
+```json
+{
+  "url": "https://docs.firecrawl.dev",
+  "formats": [
+    {
+      "type": "markdown",
+      "includeLinks": false,
+      "includeImages": false,
+      "sourcePreference": ["markdown-direct", "html-conversion"]
+    }
+  ]
+}
+```
+
+- `includeLinks` (default `true`): set to `false` to strip link destinations while keeping visible link text.
+- `includeImages` (default `true`): set to `false` to omit Markdown image references.
+- `sourcePreference`: ordered list of `"markdown-direct"` and `"html-conversion"`. Putting `"markdown-direct"` first negotiates published Markdown with `Accept: text/markdown`. When set to `["markdown-direct"]` alone and the site does not publish Markdown (`text/markdown`), the API returns HTTP `422` with `SCRAPE_MARKDOWN_NOT_AVAILABLE` instead of silently converting HTML. `metadata.markdownSource` reports which source produced the Markdown.
+
+### Raw Base64 format
+
+The `rawBase64` format returns the original HTTP response body, encoded as Base64. The `rawBase64` field holds a bare Base64 string, not a data URI, and the MIME type is reported in `metadata.contentType`. You can request `rawBase64` alone or combine it with other formats (for example `["rawBase64", "markdown"]` to retrieve both the original PDF, document, or HTML bytes and the parsed Markdown in a single scrape). Inline `rawBase64` responses are subject to the 50 MB file size ceiling. When combined with `checkPromptInjection: true`, the prompt injection check scans the derived Markdown before returning the response. When `redactPII` is enabled, `rawBase64` is omitted with a warning because only Markdown is redacted. A `rawBase64`-only scrape costs 1 credit, except a PDF larger than 10 MB, which bills 1 credit per page like a parsed PDF (see [Billing](/billing)).
+
+## Enriched image extraction
+
+Requesting `formats: ["images"]` or `formats: [{ "type": "images" }]` returns `data.images` as an array of image URL strings (`string[]`).
+
+To extract structured metadata per image or collapse visual duplicates, pass options on the `images` format object:
+
+```json
+{
+  "url": "https://example.com",
+  "formats": [
+    {
+      "type": "images",
+      "detailed": true,
+      "enrich": ["dimensions", "classification", "file"],
+      "dedupe": "visual"
+    }
+  ]
+}
+```
+
+- `detailed`: When `true`, returns `data.imageDetails` containing `{ url, alt }` objects alongside `data.images: string[]`. Automatically enabled when `enrich` is non-empty or when `dedupe: "visual"` is set (unless `detailed: false`).
+- `enrich`: Array of optional per-image enrichments:
+  - `dimensions`: Probes image pixel `width` and `height`.
+  - `classification`: Labels each image as `"photography"`, `"illustration"`, `"logo"`, `"wordmark"`, `"icon"`, `"pattern"`, `"graphic"`, or `"other"`.
+  - `file`: Re-hosts each image to a temporary signed URL in `fileUrl` (24-hour expiry). Cannot be used with `zeroDataRetention` (requests with `zeroDataRetention: true` are rejected, and forced-ZDR teams have `fileUrl` omitted with a warning).
+- `dedupe`: Set to `"visual"` to run perceptual-hash visual deduplication across images and keep the highest-resolution copy in `data.images` (and in `data.imageDetails` unless `detailed: false`; default `"none"`).
+
+Example `imageDetails` output:
+
+```json
+{
+  "images": ["https://example.com/hero-1600.jpg"],
+  "imageDetails": [
+    {
+      "url": "https://example.com/hero-1600.jpg",
+      "alt": "Mountain sunrise",
+      "width": 1600,
+      "height": 900,
+      "classification": "photography",
+      "fileUrl": "https://storage.googleapis.com/..."
+    }
+  ]
+}
+```
+
+## Capture network responses
+
+Pass a `network` format object with `urls` to capture background HTTP responses loaded while scraping a page (including requests triggered by `waitFor` and `actions`). This works on `/v2/scrape`, `/v2/batch/scrape`, and `/v2/crawl` (via `scrapeOptions.formats`).
+
+<CodeGroup>
+
+```python Python
+from firecrawl import Firecrawl
+
+firecrawl = Firecrawl(api_key="fc-YOUR-API-KEY")
+
+doc = firecrawl.scrape(
+    "https://example.com/products",
+    formats=[
+        "markdown",
+        {
+            "type": "network",
+            "urls": ["https://api.example.com/v1/products*"],
+        },
+    ],
+)
+
+for entry in doc.network or []:
+    print(entry.url, entry.status, entry.encoding)
+```
+
+```js Node
+import Firecrawl from "@mendable/firecrawl-js";
+
+const firecrawl = new Firecrawl({ apiKey: "fc-YOUR-API-KEY" });
+
+const doc = await firecrawl.scrape("https://example.com/products", {
+  formats: [
+    "markdown",
+    {
+      type: "network",
+      urls: ["https://api.example.com/v1/products*"],
+    },
+  ],
+});
+
+console.log(doc.network);
+```
+
+```bash cURL
+curl -s -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com/products",
+    "formats": [
+      "markdown",
+      {
+        "type": "network",
+        "urls": ["https://api.example.com/v1/products*"]
+      }
+    ]
+  }'
+```
+
+</CodeGroup>
+
+Each matched response is returned in `data.network` in arrival order:
+
+```json
+{
+  "success": true,
+  "data": {
+    "markdown": "# Products\n...",
+    "network": [
+      {
+        "url": "https://api.example.com/v1/products?page=1",
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "body": "{\"items\":[{\"id\":1,\"name\":\"Widget\"}]}",
+        "encoding": "utf8"
+      }
+    ]
+  }
+}
+```
+
+### Network format rules and limits
+
+- **URL patterns (`urls`)**: 1 to 10 full-URL glob patterns starting with `http://`, `https://`, or `*://` (case-sensitive, max 2,048 characters each, no whitespace). `*` matches any sequence of characters, including slashes and query parameters.
+- **Captured entries**: Returns `url` (full URL including query string), `status` (including 4xx and 5xx responses if matched), optional `contentType` (omitted when absent), decompressed `body`, and `encoding` (`"utf8"` for valid UTF-8 text or `"base64"` for binary or non-UTF-8 payloads). When no requests match, `data.network` is `[]`.
+- **Caps**: At most 20 matched responses per page, at most 2 MiB per response body (larger bodies are skipped rather than truncated), and at most 8 MiB total body size across all captured responses on each scraped or crawled page.
+- **Privacy and compatibility**: Request headers, cookies, and non-`Content-Type` response headers are never returned. Supports `zeroDataRetention` cleanly and always runs live (bypasses cached index reads). Cannot be combined with `rawBase64`, `lockdown`, or `/v2/parse` uploads.
 
 ## Extract structured data
 
@@ -214,6 +395,116 @@ When using the `json` format, pass an object inside `formats` with the following
 
 - `schema`: JSON Schema for the structured output.
 - `prompt`: Optional prompt to help guide extraction when a schema is present or when you prefer light guidance.
+
+## Deterministic CSS parsing and contact extraction
+
+When you already know the DOM structure of the target page or only need contact details and labeled links, you can extract structured data deterministically with zero LLM cost and no extra credit surcharge.
+
+### Declarative CSS rules (`parse`)
+
+Pass `{ "type": "parse", "rules": { ... } }` in `formats` to run CSS selectors against the filtered HTML (`document.html`, respecting `onlyMainContent`, `includeTags`, and `excludeTags`) and return the result in `data.parsed`:
+
+- **Shorthand string rule**: `"h1"` extracts the first match's normalized text, and `"a@href"` extracts the first match's `href` attribute.
+- **Object rule**: `{ "selector": "...", "type": "item" | "list", "output": "text" | "html" | "@<attr>" | { ... } }`, defaulting to `type: "item"` and `output: "text"`. Use `:scope` inside nested rules to read attributes on the matched container element itself.
+- **Missing values**: unmatched scalar or nested items return `null`; unmatched lists return `[]`.
+- **Limits**: up to 5 nesting levels and up to 100 total fields per schema. You may include at most one `parse` format per request.
+
+```bash cURL
+curl -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com/catalog",
+    "formats": [
+      {
+        "type": "parse",
+        "rules": {
+          "heading": "h1",
+          "ctaUrl": "a.cta@href",
+          "products": {
+            "selector": ".product-card",
+            "type": "list",
+            "output": {
+              "id": ":scope@data-id",
+              "name": ".title",
+              "price": ".price",
+              "url": "a@href"
+            }
+          }
+        }
+      }
+    ]
+  }'
+```
+
+Output:
+
+```json
+{
+  "success": true,
+  "data": {
+    "parsed": {
+      "heading": "Featured Catalog",
+      "ctaUrl": "https://example.com/deals",
+      "products": [
+        {
+          "id": "sku-101",
+          "name": "Starter Kit",
+          "price": "$29.00",
+          "url": "https://example.com/catalog/starter-kit"
+        }
+      ]
+    },
+    "metadata": {
+      "statusCode": 200
+    }
+  }
+}
+```
+
+### Contacts and labeled links (`emails`, `phoneNumbers`, `links`)
+
+Request `"emails"`, `"phoneNumbers"`, or `{ "type": "links", "includeText": true }` alongside any other format:
+
+- `emails` returns deduplicated valid email addresses in `data.emails` from `mailto:` links and visible page text, filtering out static asset filenames such as `logo@2x.png`.
+- `phoneNumbers` returns deduplicated international and E.164 phone numbers in `data.phoneNumbers` from `tel:` links and formatted page text.
+- `{ "type": "links", "includeText": true }` keeps `data.links` as `string[]` for full backwards compatibility and adds `data.linksWithText` containing `{ "url": "...", "text": "..." }` entries with resolved absolute URLs and normalized anchor text.
+
+All three helpers run against filtered HTML (`onlyMainContent` defaults to `true`), so set `"onlyMainContent": false` when contact details or links live in site headers or footers.
+
+```bash cURL
+curl -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com/contact",
+    "formats": [
+      "emails",
+      "phoneNumbers",
+      { "type": "links", "includeText": true }
+    ]
+  }'
+```
+
+Output:
+
+```json
+{
+  "success": true,
+  "data": {
+    "emails": ["sales@example.com"],
+    "phoneNumbers": ["+14155550199", "+442079460958"],
+    "links": ["https://example.com/docs", "mailto:sales@example.com"],
+    "linksWithText": [
+      { "url": "https://example.com/docs", "text": "Documentation" },
+      { "url": "mailto:sales@example.com", "text": "Email Sales" }
+    ],
+    "metadata": {
+      "statusCode": 200
+    }
+  }
+}
+```
 
 ## Extract brand identity
 
@@ -325,7 +616,7 @@ The `product` object contains the following properties:
   - `availability`: availability information, always present on a variant:
     - `inStock`: `true` when the page says the variant is in stock, `false` when it says it is out of stock, and `null` when the page doesn't state stock
     - `text`: The raw availability text from the page (optional)
-  - `images`: array of variant images, each with a `url` and optional `alt` text (optional)
+  - `images`: array of variant images, each with a `url` and optional `alt` text (optional). Pass `{ "type": "product", "dedupeImages": true }` in `formats` to visually deduplicate each variant's images and keep the highest-resolution copy (default `false`).
 
 <Note>
   Treat `inStock: null` as unknown, not as out of stock. SDK versions older than the ones below keep receiving `true` or `false` for unknown stock, as they did before, so existing code keeps working. Upgrade to receive `null`:
@@ -452,6 +743,7 @@ Use the `highlights` format to find relevant source text from the page. Firecraw
 Options inside the format object:
 
 - `query` (required for `type: "highlights"`): the source-text selection request. Maximum 10,000 characters.
+- `maxCharacters` (optional): integer between `100` and `20000` to cap the returned excerpt length on clean paragraph, sentence, or word boundaries. Omit to preserve the full selected highlights.
 
 You can combine `highlights` with other formats — for example, request `markdown` and `highlights` together to get page content and source text in a single call.
 
@@ -470,6 +762,36 @@ The `highlights` format is also available in `/search` via `scrapeOptions`, whic
 Set `redactPII: true` to redact personally identifiable information from returned markdown. The `markdown` field contains the redacted result.
 
 See [PII Redaction](/features/pii-redaction) for SDK, cURL, CLI, and MCP examples.
+
+## Screenshot options
+
+Pass an object with `type: "screenshot"` in `formats` (or in `actions`) to control how a screenshot is captured:
+
+- `fullPage`: Capture the entire scrollable page instead of the viewport. Defaults to `false`. Cannot be combined with `selector` or `clip`.
+- `selector`: CSS selector matching a single visible element to capture. Returns an error if no element matches, or if the element is hidden or out of bounds. Cannot be combined with `fullPage: true` or `clip`.
+- `clip`: Pixel rectangle `{ x, y, width, height }` measured from the document origin (up to 40 megapixels total; max 16,383 px per side for `webp`). Cannot be combined with `fullPage: true` or `selector`.
+- `format`: Output image format — `"png"` (default), `"jpeg"`, or `"webp"`.
+- `quality`: Compression quality from `1` to `100` for `"jpeg"` and `"webp"` outputs. When `format` is omitted and `quality` is set, JPEG output is used for backwards compatibility.
+- `viewport`: Custom viewport dimensions `{ width, height }` in pixels.
+- `settleAnimations`: Fast-forward CSS animations to their end state before capture. Defaults to `true`; set to `false` to capture immediately without playing animations.
+
+```bash cURL
+curl -s -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://firecrawl.dev",
+    "formats": [
+      {
+        "type": "screenshot",
+        "selector": "main h1",
+        "format": "webp",
+        "quality": 80,
+        "settleAnimations": false
+      }
+    ]
+  }'
+```
 
 ## Interacting with the page with Actions
 
@@ -509,6 +831,39 @@ It is important to almost always use the `wait` action before/after executing ot
 
 For workflows that require richer browser control after scraping, such as authenticated sessions, multi-step navigation, or a live view of the page, we recommend [Interact](/features/interact) over extending the actions array.
 
+### Scroll action options and action outcomes
+
+The `scroll` action supports directional, distance, and repeated scroll controls:
+
+- `direction`: `"up"`, `"down"`, `"left"`, or `"right"` (default `"down"`).
+- `amount`: pixel distance (`1`–`100000`), `"viewport"`, or `"max"`.
+- `maxScrolls`: maximum number of repeated scroll gestures (`1`–`50`, default `1`). Firecrawl stops early when the scroll position and content size stop changing.
+- `selector`: optional CSS selector for a scrollable container element.
+
+Responses for requests with `actions` also include `actions.outcomes`, an array of per-action execution metadata entries (`index`, `type`, `status`: `"applied" | "failed" | "skipped"`, `durationMs`, and optional `error`), alongside existing `screenshots`, `scrapes`, `javascriptReturns`, and `pdfs` fields.
+
+## Partial results on timeout
+
+By default (`timeoutBehavior: "fail"`), a scrape that exceeds `timeout` fails with HTTP `408`. Set `timeoutBehavior: "return-partial"` when you want Firecrawl to return captured base content (such as `markdown`, `html`, `links`, `images`, and `metadata`) if a secondary format like `json`, `summary`, `highlights`, or `screenshot` times out.
+
+When a partial result is returned:
+
+- `metadata.partial` is set to `true`.
+- `metadata.timedOutFormats` lists the formats that timed out (for example `["json"]` or `["screenshot"]`).
+- `warning` describes which secondary format(s) timed out.
+
+```bash cURL
+curl -s -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com",
+    "formats": ["markdown", "summary"],
+    "timeout": 15000,
+    "timeoutBehavior": "return-partial"
+  }'
+```
+
 ## Location and Language
 
 Specify country and preferred languages to get relevant content based on your target location and language preferences.
@@ -531,6 +886,69 @@ To use the location and language settings, include the `location` object in your
 </CodeGroup>
 
 For more details about supported locations, refer to the [Proxies documentation](/features/proxies).
+
+## Page rendering and capture controls
+
+Fine-tune how the browser renders and captures a page before converting it to markdown, HTML, or screenshots:
+
+- **`viewport`**: Set top-level browser dimensions (`{ width, height }`, width `240`–`7680`, height `240`–`4320`) applied to the entire scrape, including responsive layout, CSS media queries, HTML, markdown, and screenshots.
+- **`colorScheme`**: Emulate `prefers-color-scheme` (`"light"` or `"dark"`) before page load and capture.
+- **`waitFor`**: Pass either a delay in milliseconds (`0`–`60000`) or a CSS selector string (such as `"#content"`, up to 2048 characters) to wait for an element to appear without constructing an `actions` array.
+- **`dismissCookies` / `dismissPopups`**: Optionally dismiss cookie consent banners (`dismissCookies: true`) and modal/popup overlays (`dismissPopups: true`) before running actions and capturing content.
+- **`includeFrames`**: Control iframe inlining into captured HTML and markdown. Use `"auto"` to keep content-bearing iframes (embedded docs, job boards, articles) while skipping ads, analytics, captchas, and widget iframes; `true` to inline all accessible iframes; or `false` to skip iframe inlining.
+
+<CodeGroup>
+
+```python Python
+from firecrawl import Firecrawl
+
+firecrawl = Firecrawl(api_key="fc-YOUR_API_KEY")
+
+doc = firecrawl.scrape(
+    "https://example.com",
+    formats=["markdown", "screenshot"],
+    viewport={"width": 1280, "height": 720},
+    color_scheme="dark",
+    wait_for="h1",
+    dismiss_cookies=True,
+    dismiss_popups=True,
+    include_frames="auto",
+)
+```
+
+```js Node
+import { Firecrawl } from "firecrawl";
+
+const firecrawl = new Firecrawl({ apiKey: "fc-YOUR-API-KEY" });
+
+const doc = await firecrawl.scrape("https://example.com", {
+  formats: ["markdown", "screenshot"],
+  viewport: { width: 1280, height: 720 },
+  colorScheme: "dark",
+  waitFor: "h1",
+  dismissCookies: true,
+  dismissPopups: true,
+  includeFrames: "auto",
+});
+```
+
+```bash cURL
+curl -s -X POST "https://api.firecrawl.dev/v2/scrape" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://example.com",
+    "formats": ["markdown", "screenshot"],
+    "viewport": { "width": 1280, "height": 720 },
+    "colorScheme": "dark",
+    "waitFor": "h1",
+    "dismissCookies": true,
+    "dismissPopups": true,
+    "includeFrames": "auto"
+  }'
+```
+
+</CodeGroup>
 
 ## Caching and maxAge
 
