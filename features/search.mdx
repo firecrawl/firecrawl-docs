@@ -31,7 +31,7 @@ import PlaygroundCTA from "/snippets/shared/playground-cta-search.mdx";
 
 Search the web and get clean, structured content from every result in a single API call. Pass a query to `/search` and Firecrawl returns titles, descriptions, and URLs. Add `scrapeOptions` to also retrieve full-page markdown, HTML, links, or screenshots for each result.
 
-Search results include query-relevant [Highlights](/features/search-highlights) by default. Set `highlights` to `false` when you want each website's plain description or snippet instead.
+Search results include query-relevant [Highlights](/features/search-highlights) by default. Pass `highlights: { maxCharacters: 500 }` to cap each highlight's length, or set `highlights` to `false` when you want each website's plain description or snippet instead.
 
 To get a list of results in your browser, use the [Search URL shortcut](/url-shortcuts#search-the-web).
 
@@ -97,9 +97,37 @@ In addition to regular web results, Search supports specialized result types via
 - `web`: standard web results (default)
 - `news`: news-focused results
 - `images`: image search results
+- `papers`: academic paper records from the [Research Index](/features/research) (returned in `data.papers`)
 - `alexandria`: data tools from [Firecrawl Alexandria](/features/alexandria), the catalogue of third-party data providers
 
-You can request multiple sources in a single call (e.g., `sources: ["web", "news"]`). When you do, the `limit` parameter applies **per source type** — so `limit: 5` with `sources: ["web", "news"]` returns up to 5 web results and up to 5 news results (10 total). If you need different parameters per source (for example, different `limit` values or different `scrapeOptions`), make separate calls instead.
+You can request multiple sources in a single call (e.g., `sources: ["web", "news"]` or `sources: ["web", "papers"]`). When you do, the `limit` parameter applies **per source type** — so `limit: 5` with `sources: ["web", "news"]` returns up to 5 web results and up to 5 news results (10 total).
+
+### Papers source (Research Index)
+
+When `sources` includes `"papers"` (or an options object `{ "type": "papers", ... }`), Search queries the [Research Index](/features/research) and returns structured paper records (`paperId`, `primaryId`, `ids`, `title`, `abstract`, `authors`, `createdDate`, `updateDate`, `score`) in `data.papers` (`result.papers` in the SDKs). Paper search is free and does not add to `creditsUsed`; it shares the Research Index per-minute and daily limits.
+
+You can pass string `"papers"` or an object with optional Research Index filters (`from`, `to`, `sort`, `authors`, `categories`):
+
+```bash cURL
+curl -X POST https://api.firecrawl.dev/v2/search \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer fc-YOUR_API_KEY" \
+  -d '{
+    "query": "diffusion image synthesis",
+    "sources": [
+      "web",
+      {
+        "type": "papers",
+        "from": "2024-01-01",
+        "sort": "date_desc",
+        "categories": ["cs.CV"]
+      }
+    ],
+    "limit": 5
+  }'
+```
+
+When top-level `date` is also set, per-source `from` and `to` on `papers` override the corresponding top-level bounds. For passage-level paper reading or citation expansion, use the dedicated [Research Index endpoints](/features/research).
 
 ### Alexandria tools
 
@@ -209,11 +237,7 @@ curl -X POST https://api.firecrawl.dev/v2/search \
 
 ## Domain Filters
 
-Use `includeDomains` to restrict search results to specific domains, or `excludeDomains` to remove specific domains from the search. These fields add `site:` and `-site:` operators to the query internally, so pass domains only without a protocol or path.
-
-<Note>
-  `includeDomains` and `excludeDomains` are mutually exclusive. Use one or the other in a single request.
-</Note>
+Use `includeDomains` to restrict search results to specific domains, `excludeDomains` to remove specific domains, or both together (for example, include a parent domain while excluding a noisy subdomain). Pass hostnames only, without a protocol or path. When both are provided, `excludeDomains` takes precedence for subdomains, and listing the exact same domain in both arrays is rejected with `400`.
 
 ### Include Domains
 
@@ -237,6 +261,20 @@ curl -X POST https://api.firecrawl.dev/v2/search \
   -d '{
     "query": "web scraping tools",
     "excludeDomains": ["example.com"],
+    "limit": 10
+  }'
+```
+
+### Combine Include and Exclude Domains
+
+```bash cURL
+curl -X POST https://api.firecrawl.dev/v2/search \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer fc-YOUR_API_KEY" \
+  -d '{
+    "query": "web scraping",
+    "includeDomains": ["firecrawl.dev"],
+    "excludeDomains": ["docs.firecrawl.dev"],
     "limit": 10
   }'
 ```
@@ -432,9 +470,28 @@ Firecrawl's search API supports various parameters to customize your search:
 
 </CodeGroup>
 
-### Time-Based Search
+### Date Range Filter (`date`)
 
-Use the `tbs` parameter to filter results by time. `tbs` applies to both `web` and `news` source results.
+Use the structured `date` object with ISO `YYYY-MM-DD` strings (`from`, `to`, or both) to filter results by date without formatting raw `tbs` strings. `date` applies to `web`, `news`, and `papers` sources (per-source `from`/`to` on `papers` overrides the top-level `date`). `date` and `tbs` cannot be combined in the same request.
+
+```bash cURL
+curl -X POST https://api.firecrawl.dev/v2/search \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer fc-YOUR_API_KEY" \
+  -d '{
+    "query": "firecrawl updates",
+    "sources": ["web", "news"],
+    "date": {
+      "from": "2026-01-01",
+      "to": "2026-06-30"
+    },
+    "limit": 10
+  }'
+```
+
+### Time-Based Search (`tbs`)
+
+Use the `tbs` parameter for relative time ranges (`qdr:h`, `qdr:d`, `qdr:w`, `qdr:m`, `qdr:y`), sorting by date (`sbd:1`), or custom date ranges. `tbs` applies to both `web` and `news` source results.
 
 <CodeGroup>
 
