@@ -59,7 +59,11 @@ const firecrawl = new Firecrawl({ apiKey: process.env.FIRECRAWL_API_KEY });
 
 export async function searchWeb(query: string) {
   const results = await firecrawl.search(query, { limit: 5 });
-  return (results.web || []).map((r) => ({ title: r.title, url: r.url }));
+  return (results.web || []).map((r) =>
+    "url" in r
+      ? { title: r.title, url: r.url }
+      : { title: r.metadata?.title, url: r.metadata?.sourceURL }
+  );
 }
 ```
 
@@ -119,17 +123,27 @@ import { Firecrawl } from "firecrawl";
 const firecrawl = new Firecrawl({ apiKey: process.env.FIRECRAWL_API_KEY });
 
 export async function POST(request: Request) {
-  const { url, prompts } = await request.json();
+  const { url, prompts } = (await request.json()) as {
+    url: string;
+    prompts: string[];
+  };
 
   const result = await firecrawl.scrape(url, { formats: ['markdown'] });
   const scrapeId = result.metadata?.scrapeId;
+  if (!scrapeId) {
+    return NextResponse.json({ error: 'Missing scrapeId' }, { status: 500 });
+  }
 
-  await firecrawl.interact(scrapeId, { prompt: 'Search for iPhone 16 Pro Max' });
-  const response = await firecrawl.interact(scrapeId, { prompt: 'Click on the first result and tell me the price' });
+  let response;
+  try {
+    for (const prompt of prompts) {
+      response = await firecrawl.interact(scrapeId, { prompt });
+    }
+  } finally {
+    await firecrawl.stopInteraction(scrapeId);
+  }
 
-  await firecrawl.stopInteraction(scrapeId);
-
-  return NextResponse.json({ output: response.output });
+  return NextResponse.json({ output: response?.output });
 }
 ```
 
