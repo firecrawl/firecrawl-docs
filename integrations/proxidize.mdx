@@ -1,0 +1,168 @@
+---
+title: "Proxidize"
+description: "Route self-hosted Firecrawl traffic through Proxidize residential or mobile proxies with the PROXY_SERVER, PROXY_USERNAME, and PROXY_PASSWORD environment variables."
+---
+
+<Note>
+**Self-hosted only.** This guide configures a self-hosted Firecrawl deployment through its `PROXY_*` environment variables. It does not apply to Firecrawl Cloud, where proxy routing is managed by Firecrawl and these variables are not available.
+
+This is a community integration maintained by [Proxidize](https://proxidize.com). Firecrawl does not operate, endorse, or support Proxidize services. The reference implementation is [proxidize/firecrawl-proxidize](https://github.com/proxidize/firecrawl-proxidize).
+</Note>
+
+## Overview
+
+Self-hosted Firecrawl can send its outbound scraping requests through a single upstream HTTP proxy. Firecrawl reads three variables for this:
+
+| Variable | Description |
+| --- | --- |
+| `PROXY_SERVER` | Proxy host and port, such as `http://host:port`. The scheme is optional and defaults to `http://`. |
+| `PROXY_USERNAME` | Proxy username. Optional. |
+| `PROXY_PASSWORD` | Proxy password. Optional. |
+
+The variables apply to both scraping engines in the default stack: the fetch engine in the `api` service and the browser engine in the `playwright-service`. Firecrawl does not read `HTTP_PROXY`, `HTTPS_PROXY`, or `NO_PROXY`.
+
+Proxidize residential and mobile proxies are standard authenticated HTTP proxies, so no Proxidize-specific code is involved. Rotation, country targeting, and sticky sessions are controlled by the proxy username, which Firecrawl passes through unchanged.
+
+<Note>
+The `proxy` request parameter (`basic`, `stealth`, `enhanced`, `auto`) is a separate Firecrawl feature and is unrelated to `PROXY_SERVER`. Do not use it to check whether your proxy is in use.
+</Note>
+
+## Prerequisites
+
+- A working self-hosted Firecrawl deployment. Follow [Self-hosting Firecrawl](/contributing/self-host) first and confirm a scrape succeeds without a proxy.
+- A Proxidize residential or mobile proxy with a host, port, username, and password.
+- `curl` for the verification steps.
+
+This guide's configuration was checked against the `docker-compose.yaml`, API config, and Playwright service source of release `v2.11.162`. If you run a different release, confirm that its `docker-compose.yaml` still passes `PROXY_SERVER`, `PROXY_USERNAME`, and `PROXY_PASSWORD` to both the `api` and `playwright-service` services.
+
+## Configure Firecrawl
+
+Add the proxy variables to the `.env` file in the root of your Firecrawl checkout, alongside your existing self-hosting settings:
+
+```bash
+PROXY_SERVER=http://your-proxidize-host:port
+PROXY_USERNAME=your-proxidize-username
+PROXY_PASSWORD=your-proxidize-password
+```
+
+Use placeholder values in anything you share, and do not commit `.env`. Put the username and password in their own variables rather than embedding them in `PROXY_SERVER`.
+
+Residential and mobile proxies use the same three variables. Only the credentials differ.
+
+## Docker setup
+
+The Firecrawl `docker-compose.yaml` already forwards the three variables to the `api` and `playwright-service` services, so you do not need to edit it.
+
+Recreate the containers so they pick up the new environment:
+
+```bash
+docker compose up -d
+```
+
+<Warning>
+`docker compose restart` does not re-read `.env`. Use `docker compose up -d` after every change to proxy variables.
+</Warning>
+
+To confirm the variables reached both services without printing their values:
+
+```bash
+docker compose exec -T api sh -c '[ -n "$PROXY_SERVER" ] && echo "api: set"'
+docker compose exec -T playwright-service sh -c '[ -n "$PROXY_SERVER" ] && echo "playwright-service: set"'
+```
+
+### Reduce mobile data usage
+
+Mobile proxy bandwidth is often metered. Set `BLOCK_MEDIA=true` in `.env` to skip image and media downloads in the Playwright service. It does not affect the fetch engine.
+
+## Verify the proxy
+
+Compare your machine's direct IP with the IP Firecrawl reports. Use a plain-text IP echo endpoint and set `maxAge` to `0` so the result is not served from Firecrawl's cache:
+
+```bash
+# Direct IP
+curl -s https://ipv4.icanhazip.com
+
+# Exit IP as seen through Firecrawl
+curl -s -X POST http://localhost:3002/v2/scrape \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "url": "https://ipv4.icanhazip.com",
+    "formats": ["markdown"],
+    "maxAge": 0
+  }'
+```
+
+The proxy is in use when `data.markdown` contains an IP address that differs from your direct IP. With a rotating Proxidize credential, repeating the scrape returns different IPs. With a sticky credential, it returns the same IP.
+
+The repository includes [`scripts/verify-proxy.sh`](https://github.com/proxidize/firecrawl-proxidize/blob/main/scripts/verify-proxy.sh), which runs this comparison over several requests and checks that the variables are set in both containers.
+
+## Geographic targeting
+
+Proxidize selects the exit country from the proxy username. For residential proxies, append `-country-<iso-code>` to `PROXY_USERNAME`:
+
+```bash
+PROXY_USERNAME=your-proxidize-username-country-us
+```
+
+Requests then exit in the target country and, on a rotating credential, still rotate between IPs within it. If the country is not enabled for your account, Proxidize rejects the connection with `No route found for user` instead of falling back to another country.
+
+Available countries, city targeting, and mobile targeting depend on your Proxidize plan. See the [Proxidize residential](https://help.proxidize.com/proxidize-proxies/residential-pergb) and [mobile](https://help.proxidize.com/proxidize-proxies/mobile-proxies/mobile-pergb) documentation for the username formats your account supports.
+
+## Sticky sessions
+
+By default, Proxidize per-GB credentials rotate the exit IP per connection. To keep one exit IP across requests, add a session segment to `PROXY_USERNAME`. You choose the session ID. Firecrawl has no sticky-session setting of its own and uses whatever username you provide.
+
+```bash
+# Residential
+PROXY_USERNAME=your-proxidize-username-s-my-session-1-type-residential
+
+# Mobile
+PROXY_USERNAME=your-proxidize-username-s-my-session-1-co-UnitedStates
+```
+
+To get a new IP, change the session ID. Session lifetime is controlled by Proxidize and the carrier or peer network, so a long-running job can still see its IP change. The suffix that follows the session ID (`-type-residential` or `-co-<Country>`) varies by account. If one form is rejected, check the format shown in your Proxidize dashboard or session builder.
+
+Because `PROXY_USERNAME` is read once at startup, all requests from one Firecrawl deployment share a single session. To use different sessions for different jobs, run separate Firecrawl deployments with different values.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="The exit IP matches my direct IP">
+    - Check that the variables are set to real values and that you ran `docker compose up -d` after saving `.env`.
+    - Run the `docker compose exec` checks above for both `api` and `playwright-service`.
+    - Use `https://ipv4.icanhazip.com` with `"maxAge": 0`. Some IP echo services cache or rate-limit repeated requests and can return the same address regardless of the proxy.
+  </Accordion>
+  <Accordion title="Proxy authentication fails">
+    - Confirm the username and password match your Proxidize dashboard, with no trailing whitespace.
+    - Keep credentials out of `PROXY_SERVER`. Firecrawl expects them in `PROXY_USERNAME` and `PROXY_PASSWORD`.
+    - Test the credentials directly, outside Firecrawl: `curl -x http://host:port -U 'username:password' https://ipv4.icanhazip.com`.
+    - Special characters do not need manual escaping. Both engines encode the credentials.
+  </Accordion>
+  <Accordion title="Proxy response (502) !== 200 when HTTP Tunneling">
+    The upstream proxy failed to open a tunnel. This can happen occasionally on mobile networks and usually succeeds on retry. If it is frequent, check that your subscription is active and contact Proxidize. Find the underlying error with `docker compose logs api --since 5m`.
+  </Accordion>
+  <Accordion title="No route found for user">
+    The country or session segment in `PROXY_USERNAME` is not available for your account. Remove the segment to confirm the base credential works, then check which countries and formats your plan supports.
+  </Accordion>
+  <Accordion title="A sticky session changes IP">
+    - Confirm every request uses the exact same session ID.
+    - The session may have expired. Use a new session ID and verify again.
+    - Confirm your test is not served from cache by setting `"maxAge": 0`.
+  </Accordion>
+  <Accordion title="Requests are slow or time out">
+    Mobile proxies can have higher and more variable latency than residential proxies. Increase the request `timeout`, and for browser-rendered pages increase `waitFor` if the page needs more time.
+  </Accordion>
+</AccordionGroup>
+
+## Limitations
+
+- These variables configure a single upstream proxy for the whole deployment. They do not provide per-request proxy selection.
+- Self-hosted Firecrawl does not include Fire-engine. A third-party proxy does not add Fire-engine features such as screenshots, page actions, or advanced anti-bot handling. See [Self-hosting Firecrawl](/contributing/self-host#self-hosted-feature-support).
+- A proxy changes the IP your requests come from. It does not grant permission to scrape a site. Follow each target site's terms of service, `robots.txt`, and applicable law.
+
+## Resources
+
+- [firecrawl-proxidize](https://github.com/proxidize/firecrawl-proxidize): configuration template, scripts, and extended docs for residential, mobile, geo-targeting, and sticky sessions.
+- [Self-hosting Firecrawl](/contributing/self-host)
+- [Open Source vs Cloud](/contributing/open-source-or-cloud)
+- [Proxidize Help Center](https://help.proxidize.com/)
