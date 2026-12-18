@@ -90,7 +90,7 @@ Read any feed, dedicated vertical, or custom feed endpoint with the `after` curs
 1. Send `after=0` with a `since` value, such as `since=15m`, `since=30m`, or `since=1h`, to start from that point instead of the beginning of the feed.
 2. Save the records in the order they arrive, which is oldest first.
 3. Send the response's `next_after` as `after` on your next request.
-4. While `more` is `true`, request again right away to drain the backlog. When `more` is `false`, wait 1 minute before the next poll for near-real-time consumers, or 15 to 60 minutes for scheduled batch polling.
+4. While `more` is `true`, request again right away to drain the backlog without capping the number of pages per run. Stopping early while `more` is `true` lets backlog build up during traffic spikes. When `more` is `false`, wait 1 minute before the next poll for near-real-time consumers, or 15 to 60 minutes for scheduled batch polling.
 
 Records are written in cursor order, so no record can appear behind a cursor you have already passed. Save the cursor only after you save the records it covers. A retry with the same cursor is always safe. Custom feeds maintain an isolated monotonic cursor sequence decoupled from other feeds and emit each record's cursor position in `seq`. Cursor values are still non-consecutive across all feeds, so treat them as opaque integers and track cursors separately for each endpoint or filter combination you poll.
 
@@ -168,6 +168,31 @@ while (true) {
 
 </CodeGroup>
 
+### High-throughput polling and parallel cursors
+
+For high-volume feeds, combine larger pages, `gzip` compression, continuous draining, and parallel sharded cursors:
+
+- **Use `limit=500` and `Accept-Encoding: gzip`.** Request `limit=500` on `curated`, dedicated vertical endpoints, and custom feeds (or on any feed with `content=false`), and send `Accept-Encoding: gzip` for the fastest compressed transfer on `content=true` responses.
+- **Drain while `more` is `true`.** Keep requesting immediately until `more` is `false` rather than capping each polling run to a fixed number of pages.
+- **Parallelize with `shard=k/N`.** When one cursor cannot keep up with feed volume, run `N` concurrent workers with `shard=k/N` (`0 <= k < N`, `1 <= N <= 64`) on any Fresh Feed `/latest` route (`/local/latest`, `/curated/latest`, `/global/latest`, `/{vertical}/latest`, or custom `/{slug}/latest`).
+
+The server assigns every record deterministically to one shard by cursor sequence (`seq % N == k`). Across all `N` shards polling the same endpoint and filters, every matching record appears in exactly one shard with no duplicates across shards and no dropped records, even when responses stop early at the byte cap or when filters omit records. Each worker `k` persists and advances its own independent `after` cursor. When a shard has no new matching records, `next_after` stays at the `after` value sent and `more` is `false`. Omitting `shard` and passing `shard=0/1` behave identically.
+
+```bash
+# Worker 0 of 4
+curl -s --compressed -H "Accept-Encoding: gzip" \
+  "https://api.firecrawl.dev/v2/fresh-vertical-feed/curated/latest?after=0&since=1h&limit=500&shard=0/4" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY"
+```
+
+#### Safe resharding when changing `N`
+
+When changing the shard count `N` (scaling up or down), preserve cursor continuity so no records are skipped:
+
+1. **Drain existing shards to `more: false`.** Let each active worker drain until `more` is `false`, then stop the old workers. If scaling from a single unsharded cursor `c` to `N` shards, start all `N` workers from `after=c` for zero gaps and zero duplicates.
+2. **Start new `N` workers from `min(next_after)` with `id` deduplication.** When moving between arbitrary shard counts (for example `4` to `6` or `16` to `4`), record each stopped worker's persisted `next_after` cursor and start all `N` new workers (`0/N` through `(N-1)/N`) from the minimum `next_after` across the old shards. Deduplicate records by their unique `id` across the short cutover window between the minimum and maximum old cursors.
+3. **Zero-overlap multiple scale-up.** When increasing `N` by an integer multiple `m` (such as `1` to `4` or `4` to `16`), each new shard `k + j * N_old` (`0 <= j < m`) receives a strict subset of old shard `k`'s records. After stopping the old workers, you can start each child shard from its parent shard `k`'s `next_after` cursor with no overlap and no drops.
+
 ## Query parameters
 
 Every parameter is optional. A request with an unknown parameter, a parameter sent twice, or a value that conflicts with the endpoint or your organization's feed scope returns `400` with a message naming the problem.
@@ -177,7 +202,8 @@ Every parameter is optional. A request with an unknown parameter, a parameter se
 | `after` | Cursor integer | Records written after this cursor, oldest first. Start with `0`, then send the `next_after` from the previous response. Cannot be sent with `before`. |
 | `before` | Cursor integer | Records written before this cursor, newest first. Send the `next_before` from the previous response to page backward. Cannot be sent with `after`. |
 | `since` | Age or ISO 8601 timestamp | Only records written since that time, such as `15m`, `30m`, `1h`, `6h`, `2d`, or `2026-11-14T00:00:00Z`. A timestamp without an offset is interpreted as UTC. |
-| `limit` | `1` to `500` | Maximum records in one response. Defaults to `50`. With `content=false`, up to `500`. With `content=true`, up to `250` on `curated` and custom feeds, and up to `50` on `local` and `global`. Higher values up to `500` are clamped server-side when `content=true`, while values outside `1` to `500` return `400`. |
+| `limit` | `1` to `500` | Maximum records in one response. Defaults to `50`. With `content=false`, up to `500` on all feeds. With `content=true`, up to `500` on `curated`, dedicated vertical endpoints, and custom feeds, and up to `50` on `local` and `global`. Higher values up to `500` are clamped server-side when `content=true` on feeds with a lower content page cap, while values outside `1` to `500` return `400`. |
+| `shard` | `k/N` (`0 <= k < N`, `1 <= N <= 64`) | Deterministically partition results across `N` parallel cursors by cursor sequence (`seq % N == k`) on any `/latest` route. Omitting `shard` or passing `0/1` returns the full unsharded stream. Each shard maintains its own independent `after` cursor. Malformed syntax, leading zeros (such as `01/4`), out-of-range values, or repeated `shard` parameters return `400`. |
 | `content` | `true` or `false` | Defaults to `true` on `local`, `curated`, and `global`. On custom feeds, defaults to `false` unless the feed is configured to include HTML by default. Fresh Feed delivers raw `html` (not `markdown`). With `content=false`, every record sets `html` to `null` while preserving structured `extra` fields (such as `extra.product_fields`). Pass `content` explicitly when your consumer depends on one mode. |
 | `stream` | `default` or `full` | Defaults to `default`. Both streams exclude records isolated by per-feed robots policies. On custom feeds with a configured freshness window, `stream=default` restricts results to that window while `stream=full` returns all eligible records. On feeds without a freshness window, both return the same records. |
 | `subcategory` | `1` to `50` comma-separated subcategories supported by the feed | Filter parameter only (not emitted on individual records). Returns only records from sources in any listed subcategory. Local supports `restaurants`, `food_venues`, `hotels_lodging`, `attractions`, `tours_events`, and `local_services`. Curated and Global support vertical subcategories such as `newsroom_blogs`, `tech_support`, and `gov_hqi`. Conflicting values on `/{vertical}/latest` return `400`. |
@@ -244,7 +270,7 @@ An example response to a request with `after`:
 | `more` | Present only with `after`. `true` when more records may be waiting, so request again right away. |
 | `next_before` | Present only without `after`. Send it as `before` to get older records. `null` when there are no older records. |
 
-A response stops before `128 MiB` on `curated` and custom feeds, or before `8 MiB` on `local` and `global`, so a page can hold fewer records than `limit` while more are waiting. The feed always returns at least one record even if that record alone exceeds the byte cap. `more` and `next_before` account for byte-cap splits.
+A response stops before `256 MiB` on `curated`, dedicated vertical endpoints, and custom feeds, or before `8 MiB` on `local` and `global`, so a page can hold fewer records than `limit` while more are waiting. The feed always returns at least one record even if that record alone exceeds the byte cap. `more` and `next_before` account for byte-cap splits.
 
 ### Record fields
 
@@ -480,7 +506,7 @@ A page is delivered with its content or not at all. The feed skips a page when a
 
 ## Compression
 
-Records with `content=true` carry raw HTML, so responses can be large. Send an `Accept-Encoding` header (such as `Accept-Encoding: gzip`) to receive a response compressed with `gzip`, `zstd`, or `br`. The server picks the coding your header weights highest, or uses `gzip`, `zstd`, then `br` on a tie. Most HTTP clients send the header and decompress automatically. With curl, add `--compressed`. A very small response, such as one with no records, can come back uncompressed. A request whose header refuses an uncompressed body and accepts none of the three returns `406`.
+Records with `content=true` carry raw HTML, so responses can be large. Send `Accept-Encoding: gzip` for the fastest compressed transfer on `content=true` responses. The server also supports `zstd` and `br`, picking the coding your header weights highest and defaulting to `gzip`, `zstd`, then `br` on a tie. Request `zstd` with a higher quality weight only when minimizing wire bytes matters more than response latency. Most HTTP clients send `Accept-Encoding` and decompress automatically; with curl, pass `--compressed -H "Accept-Encoding: gzip"`. A very small response, such as one with no records, can come back uncompressed. A request whose header refuses an uncompressed body and accepts none of the three returns `406`.
 
 ## Errors
 
@@ -488,9 +514,9 @@ Error responses return JSON with an `error` message (gateway errors also include
 
 | Status | Meaning |
 | --- | --- |
-| `400` | A query parameter is invalid, unknown, repeated, or conflicts with the endpoint or your organization's feed scope (such as a conflicting `subcategory` on a vertical route, sending `before` and `after` together, a `limit` outside `1` to `500`, or an `after` cursor above the feed's newest cursor). The `error` message names the problem. |
+| `400` | A query parameter is invalid, unknown, repeated, or conflicts with the endpoint or your organization's feed scope (such as a conflicting `subcategory` on a vertical route, sending `before` and `after` together, a `limit` outside `1` to `500`, a malformed, out-of-range, or repeated `shard` value, or an `after` cursor above the feed's newest cursor). The `error` message names the problem. |
 | `401` | The API key is missing or invalid. |
-| `402` | Insufficient credits for the request. On credit-billed feeds, the pre-check requires credits for `1` record on `local`, or up to `limit` records on `curated`, `global`, dedicated vertical, and custom feeds (capped at `250` for the pre-check unless `content=false` is sent explicitly, `500` with `content=false`, and defaulting to `50` when `limit` is omitted, even though `global` returns at most `50` records with `content=true`). Billing charges per returned record, and zero-record responses incur zero credits. |
+| `402` | Insufficient credits for the request. On credit-billed feeds, the pre-check requires credits for `1` record on `local`, or up to `limit` records on `curated`, `global`, dedicated vertical, and custom feeds (defaulting to `50` when `limit` is omitted). For the pre-check, `curated`, dedicated vertical, and custom feeds are capped at `500` records regardless of `content`, while `global` is capped at `250` unless `content=false` is sent explicitly (`500` with `content=false`, even though `global` returns at most `50` records with `content=true`). Billing charges per returned record, and zero-record responses incur zero credits. |
 | `403` | The Fresh Feed API, requested feed slug, or vertical is not enabled for your organization, or the API key lacks the required scope. Also returned for `GET` requests to unknown feed slugs or verticals. |
 | `404` | An authorized custom feed is disabled or unavailable upstream, or the request path or HTTP method (other than `GET` or `HEAD`) does not match a Fresh Feed route. |
 | `405` | The request used `HEAD` on a `/v2/fresh-vertical-feed/{slug}/latest` path. Includes `Allow: GET` and an empty body. Use `GET`. |
@@ -502,4 +528,4 @@ Error responses return JSON with an `error` message (gateway errors also include
 
 ## Rate limits
 
-During the beta, each organization can make `100` requests per minute across Fresh Feed endpoints by default, shared across all of its API keys. Custom enterprise rate limits are available on request. A sync loop that waits 1 minute between quiet polls, or 15 to 60 minutes for batch polling, uses a small share of that limit.
+During the beta, each organization can make `100` requests per minute across Fresh Feed endpoints by default, shared across all of its API keys and any parallel `shard` workers. Custom enterprise rate limits are available on request. A sync loop that waits 1 minute between quiet polls, or 15 to 60 minutes for batch polling, uses a small share of that limit.
