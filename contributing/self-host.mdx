@@ -4,6 +4,7 @@ sidebarTitle: "Self-hosting"
 description: "Self-host Firecrawl with Docker Compose, verify a local scrape, understand open-source limits, and prepare the stack for production."
 og:title: "Self-hosting Firecrawl | Firecrawl"
 og:description: "Self-host Firecrawl with Docker Compose, verify a local scrape, understand open-source limits, and prepare the stack for production."
+last-reviewed: "2026-12-16"
 ---
 
 <span id="self-hosting-firecrawl" />
@@ -178,7 +179,7 @@ Your first scrape works. Add the next capability because you need it, not becaus
 | Fire-engine or its advanced anti-bot behavior | Run and configure that service separately; it is not included. |
 | Screenshots or page actions | Not available in the default stack. Fetch and Playwright both report no support; both require Fire-engine. |
 | Agent, Browser, interact, feedback, or specialized product, menu, audio, and video formats | Use Firecrawl Cloud, or verify the external service requirements for the specific capability. |
-| [Alexandria](/features/alexandria) data providers | Use Firecrawl Cloud. The providers run there and are not part of the self-hosted stack. |
+| [Firecrawl Alexandria](/features/alexandria) data providers | Use Firecrawl Cloud. The providers run there and are not part of the self-hosted stack. |
 
 For the broader product comparison, see [Open Source vs Cloud](/contributing/open-source-or-cloud). For release-specific configuration, use the pinned [`docker-compose.yaml`](https://github.com/firecrawl/firecrawl/blob/v2.11.162/docker-compose.yaml) as the companion source.
 
@@ -192,8 +193,40 @@ Compose gets you to first success. Production needs a few explicit choices befor
 - **If data location or compliance matters,** map requests to target websites and every optional AI, proxy, or parsing provider before enabling them.
 - **If secrets must be managed centrally,** move the database password out of `.env` and into your platform's secret-management system.
 - **If you enable admin routes with `BULL_AUTH_KEY`,** call them under `/admin/ops/` with an `Authorization: Bearer` header, set `BULL_AUTH_KEY_PREVIOUS` while callers move to a new key, and set `BULL_AUTH_KEY_PATH_ROUTES=false` once nothing uses the `/admin/<key>/...` paths. To reach the queue UI, metrics, and diagnostic routes without a key, set `ADMIN_INTERNAL_PORT` and keep that port private. See [`SELF_HOST.md`](https://github.com/firecrawl/firecrawl/blob/main/SELF_HOST.md#admin-routes) for the full list.
+- **If you route scraping through an outbound proxy (`PROXY_SERVER`),** isolate the proxy outside your internal network and enforce destination filtering on the proxy itself. See [Proxy isolation and SSRF hardening](#proxy-isolation-and-ssrf-hardening).
 
 These are infrastructure decisions. No single `.env` switch makes the stack production-ready.
+
+## Proxy isolation and SSRF hardening
+
+Firecrawl fetches user-supplied URLs, so preventing Server-Side Request Forgery (SSRF) depends on both application checks and outbound network architecture.
+
+### How Firecrawl Cloud isolates scraping traffic
+
+On Firecrawl Cloud, outbound scraping traffic is protected in layers (see [Network protections](/security#network-protections)):
+
+- **Front-door and redirect filtering:** Request validation and the HTTP fetcher reject private (RFC 1918 and IPv6 unique local), loopback, link-local (including `169.254.169.254`), CGNAT, and reserved IP literals, as well as `localhost` and cloud metadata hostnames, before dispatch and on every redirect hop.
+- **Isolated egress proxies:** Page fetches and browser sessions egress through proxies running outside Firecrawl's internal infrastructure. Even if a public hostname resolves or rebinds to a private address, DNS resolution and outbound connections happen outside the internal network and cannot reach internal services or cloud metadata endpoints.
+
+### What self-hosted Firecrawl enforces and where the proxy boundary sits
+
+- **Without an upstream proxy:** Firecrawl rejects private IP literals and `localhost` names at request validation and before HTTP dispatch, checks the connected socket address, and in `v2.11.586` and later the bundled Playwright service resolves each hostname once, rejects non-unicast addresses, and pins the connection to the validated IP to block DNS rebinding.
+- **With `PROXY_SERVER` configured:** Firecrawl still blocks private IP literals and `localhost` names locally before contacting your proxy, and the bundled Playwright service runs a local DNS pre-check on domain names before forwarding. However, the upstream proxy resolves domain names again and opens the target connection itself, so DNS rebinding or hostnames resolvable from the proxy host can still reach any internal network or cloud metadata service accessible to that proxy.
+
+### Required configuration for safe self-hosted deployments
+
+If you run self-hosted Firecrawl in production, especially with `PROXY_SERVER` configured, apply all of the following controls:
+
+1. **Isolate outbound proxies from internal infrastructure.** Deploy your scraping proxy in a separate VPC, cloud account, or dedicated egress network segment with no route to internal services, databases, cluster networks, or instance metadata endpoints (`169.254.169.254`, `fd00:ec2::254`, `metadata.google.internal`).
+2. **Enforce destination filtering on the proxy after DNS resolution.** Configure proxy-level egress rules to block RFC 1918 private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`), CGNAT (`100.64.0.0/10`), IPv6 unique local (`fc00::/7`), unspecified (`0.0.0.0/8`, `::`), and multicast or reserved ranges.
+3. **Keep `ALLOW_LOCAL_WEBHOOKS` unset in production.** Setting `ALLOW_LOCAL_WEBHOOKS=true` disables private-address checks across request validation, HTTP fetches, Playwright, and webhook delivery. Only enable it in isolated local development or test environments.
+4. **Run `v2.11.586` or later and restrict container egress.** Upgrade to `v2.11.586` or later for the Playwright DNS-rebinding fix (`CVE-2026-116066`), and apply host firewalls or Kubernetes `NetworkPolicy` rules so API, worker, and Playwright containers can reach only their required internal dependencies plus approved outbound scraping, proxy, webhook, and provider endpoints.
+
+<Warning>
+  Configuring `PROXY_SERVER` without isolating the proxy and filtering private
+  destinations at the proxy layer exposes any internal network or metadata
+  service reachable from that proxy.
+</Warning>
 
 ## Where to go next
 

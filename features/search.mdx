@@ -4,6 +4,7 @@ description: "Search the web and get full content from results"
 og:title: "Search | Firecrawl"
 og:description: "Search the web and get full page content from results"
 icon: "magnifying-glass"
+last-reviewed: "2026-12-07"
 ---
 
 import InstallationPython from "/snippets/v2/installation/python.mdx";
@@ -30,7 +31,9 @@ import PlaygroundCTA from "/snippets/shared/playground-cta-search.mdx";
 
 Search the web and get clean, structured content from every result in a single API call. Pass a query to `/search` and Firecrawl returns titles, descriptions, and URLs. Add `scrapeOptions` to also retrieve full-page markdown, HTML, links, or screenshots for each result.
 
-Search results include query-relevant [Highlights](/features/search-highlights) by default. Set `highlights` to `false` when you want each website's plain description or snippet instead.
+Search results include query-relevant [Highlights](/features/search-highlights) by default. Pass `highlights: { maxCharacters: 500 }` to cap each highlight's length, or set `highlights` to `false` when you want each website's plain description or snippet instead.
+
+To get a list of results in your browser, use the [Search URL shortcut](/url-shortcuts#search-the-web).
 
 For the full parameter list, see the [Search Endpoint API Reference](https://docs.firecrawl.dev/api-reference/endpoint/search).
 
@@ -94,9 +97,37 @@ In addition to regular web results, Search supports specialized result types via
 - `web`: standard web results (default)
 - `news`: news-focused results
 - `images`: image search results
-- `alexandria`: data tools from [Alexandria](/features/alexandria), the Firecrawl catalogue of third-party data providers
+- `papers`: academic paper records from the [Research Index](/features/research) (returned in `data.papers`)
+- `alexandria`: data tools from [Firecrawl Alexandria](/features/alexandria), the catalogue of third-party data providers
 
-You can request multiple sources in a single call (e.g., `sources: ["web", "news"]`). When you do, the `limit` parameter applies **per source type** — so `limit: 5` with `sources: ["web", "news"]` returns up to 5 web results and up to 5 news results (10 total). If you need different parameters per source (for example, different `limit` values or different `scrapeOptions`), make separate calls instead.
+You can request multiple sources in a single call (e.g., `sources: ["web", "news"]` or `sources: ["web", "papers"]`). When you do, the `limit` parameter applies **per source type** — so `limit: 5` with `sources: ["web", "news"]` returns up to 5 web results and up to 5 news results (10 total).
+
+### Papers source (Research Index)
+
+When `sources` includes `"papers"` (or an options object `{ "type": "papers", ... }`), Search queries the [Research Index](/features/research) and returns structured paper records (`paperId`, `primaryId`, `ids`, `title`, `abstract`, `authors`, `createdDate`, `updateDate`, `score`) in `data.papers` (`result.papers` in the SDKs). Paper search is free and does not add to `creditsUsed`; it shares the Research Index per-minute and daily limits.
+
+You can pass string `"papers"` or an object with optional Research Index filters (`from`, `to`, `sort`, `authors`, `categories`):
+
+```bash cURL
+curl -X POST https://api.firecrawl.dev/v2/search \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer fc-YOUR_API_KEY" \
+  -d '{
+    "query": "diffusion image synthesis",
+    "sources": [
+      "web",
+      {
+        "type": "papers",
+        "from": "2024-01-01",
+        "sort": "date_desc",
+        "categories": ["cs.CV"]
+      }
+    ],
+    "limit": 5
+  }'
+```
+
+When top-level `date` is also set, per-source `from` and `to` on `papers` override the corresponding top-level bounds. For passage-level paper reading or citation expansion, use the dedicated [Research Index endpoints](/features/research).
 
 ### Alexandria tools
 
@@ -206,11 +237,7 @@ curl -X POST https://api.firecrawl.dev/v2/search \
 
 ## Domain Filters
 
-Use `includeDomains` to restrict search results to specific domains, or `excludeDomains` to remove specific domains from the search. These fields add `site:` and `-site:` operators to the query internally, so pass domains only without a protocol or path.
-
-<Note>
-  `includeDomains` and `excludeDomains` are mutually exclusive. Use one or the other in a single request.
-</Note>
+Use `includeDomains` to restrict search results to specific domains, `excludeDomains` to remove specific domains, or both together (for example, include a parent domain while excluding a noisy subdomain). Pass hostnames only, without a protocol or path. When both are provided, `excludeDomains` takes precedence for subdomains, and listing the exact same domain in both arrays is rejected with `400`.
 
 ### Include Domains
 
@@ -234,6 +261,20 @@ curl -X POST https://api.firecrawl.dev/v2/search \
   -d '{
     "query": "web scraping tools",
     "excludeDomains": ["example.com"],
+    "limit": 10
+  }'
+```
+
+### Combine Include and Exclude Domains
+
+```bash cURL
+curl -X POST https://api.firecrawl.dev/v2/search \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer fc-YOUR_API_KEY" \
+  -d '{
+    "query": "web scraping",
+    "includeDomains": ["firecrawl.dev"],
+    "excludeDomains": ["docs.firecrawl.dev"],
     "limit": 10
   }'
 ```
@@ -429,9 +470,28 @@ Firecrawl's search API supports various parameters to customize your search:
 
 </CodeGroup>
 
-### Time-Based Search
+### Date Range Filter (`date`)
 
-Use the `tbs` parameter to filter results by time. `tbs` applies to both `web` and `news` source results.
+Use the structured `date` object with ISO `YYYY-MM-DD` strings (`from`, `to`, or both) to filter results by date without formatting raw `tbs` strings. `date` applies to `web`, `news`, and `papers` sources (per-source `from`/`to` on `papers` overrides the top-level `date`). `date` and `tbs` cannot be combined in the same request.
+
+```bash cURL
+curl -X POST https://api.firecrawl.dev/v2/search \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer fc-YOUR_API_KEY" \
+  -d '{
+    "query": "firecrawl updates",
+    "sources": ["web", "news"],
+    "date": {
+      "from": "2026-01-01",
+      "to": "2026-06-30"
+    },
+    "limit": 10
+  }'
+```
+
+### Time-Based Search (`tbs`)
+
+Use the `tbs` parameter for relative time ranges (`qdr:h`, `qdr:d`, `qdr:w`, `qdr:m`, `qdr:y`), sorting by date (`sbd:1`), or custom date ranges. `tbs` applies to both `web` and `news` source results.
 
 <CodeGroup>
 
@@ -630,33 +690,58 @@ curl -X POST https://api.firecrawl.dev/v2/search \
   }'
 ```
 
-## Search Enrichment
+## Search lanes: Instant and Ultra
+
+Every search runs in one of two lanes. Pick it with the `lane` parameter.
+
+| | Instant | Ultra |
+|---|---|---|
+| Best for | Fast, accurate answers at high volume | Deeper answers when the query needs them |
+| Default for | API and Enterprise requests (`lane` omitted) | Opt in with `"lane": "ultra"` |
+| Sources | Web results plus Firecrawl's own indexes | Everything in Instant, plus paid data providers when the query warrants it |
+| Cost | 2 credits per 10 results (2 credits at the default limit) | The Instant cost plus each paid source's own price, the same credits that source costs when you call it directly, never more than 20 in total. A source that bills nothing for an empty answer is free here too; a source that answers after the wait is free |
+| Speed | Same as a standard search | Slower: waits up to 3 seconds after the web results for deeper sources, then answers with what it has. Times out at 20 seconds |
+
+```json
+{
+  "query": "latest SEC filings for Nvidia",
+  "lane": "ultra"
+}
+```
+
+`lane` is `"instant"` or `"ultra"` and defaults to `"instant"`. Ultra never charges more than 20 credits for the search itself. Scrape credits from `scrapeOptions` are billed per page on top.
+
+Every response reports what ran and what it cost:
+
+```json
+{
+  "success": true,
+  "data": { "web": [] },
+  "creditsUsed": 6,
+  "lane": "ultra",
+  "maxCredits": 20,
+  "maxCreditsReached": false
+}
+```
+
+`maxCredits` is the most this search could charge, and `maxCreditsReached` is `true` when that maximum stopped Ultra from calling another paid source or capped the charge. Instant responses return `"maxCredits": null`.
+
+A `lane` value other than `"instant"` or `"ultra"` returns `400` with code `SEARCH_LANE_INVALID`, the `field` to fix and an `example` body.
+
+Zero data retention is separate from the lanes. A ZDR search with `"lane": "ultra"` runs as Instant, bills the ZDR rate and returns `"lane": "instant"`.
+
+## Supplemental results
 
 When a search query matches structured entities or verticals (such as a person, company, stock, open jobs, or research paper), Firecrawl can attach supplemental structured records in `data.additionalResults` alongside standard `data.web` results.
 
-- **No extra credits**: Search enrichment runs at standard `/v2/search` pricing with 0 additional credits.
-- **Zero added latency**: Enrichment runs alongside web search and never delays standard search results.
+- **Lane-driven**: Instant attaches records from Firecrawl's own indexes at no extra cost. Ultra also calls paid sources, priced as described in [Search lanes](#search-lanes-instant-and-ultra).
 - **Additive response**: `data.web` is left unchanged, and `data.additionalResults` is omitted when no supplemental records apply.
-- **Default behavior**: Enabled by default on standard plans; disabled by default for Enterprise plans, Zero Data Retention (`enterprise: ["zdr"]` or `["anon"]`), and restricted team configurations.
+- **Enterprise**: Enterprise teams run Instant unless they send `"lane": "ultra"`, which works and bills as it does for any other team.
+- **Restrictions**: Teams with data-handling restrictions (zero data retention, training or subprocessor restrictions) use Firecrawl's own indexes only on either lane, and zero data retention requests (`enterprise: ["zdr"]` or `["anon"]`) never attach third-party records.
 
-Use the `enrichment` boolean parameter to control enrichment on a per-request basis:
+### Supplemental response format
 
-```bash cURL
-curl -X POST https://api.firecrawl.dev/v2/search \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer fc-YOUR_API_KEY" \
-  -d '{
-    "query": "Example Corp headquarters",
-    "limit": 5,
-    "enrichment": true
-  }'
-```
-
-Set `"enrichment": false` to disable supplemental enrichment on any request. On Enterprise or subprocessor-restricted configurations, passing `"enrichment": true` restricts enrichment to first-party indexes only, and ZDR requests never run third-party enrichment.
-
-### Enrichment Response Format
-
-When enrichment attaches supplemental records, they appear in `data.additionalResults` next to `data.web`:
+Supplemental records appear in `data.additionalResults` next to `data.web`:
 
 ```json
 {
@@ -690,7 +775,7 @@ When enrichment attaches supplemental records, they appear in `data.additionalRe
 
 ## Cost Implications
 
-The cost of a search is 2 credits per 10 results, rounded up (1–10 results = 2 credits, 11–20 = 4 credits, and so on). Searches with the `gov` category and supplemental `data.additionalResults` enrichment add no search credits. If scraping options are enabled, the standard scraping costs apply to each search result:
+The cost of a search is 2 credits per 10 results, rounded up (1–10 results = 2 credits, 11–20 = 4 credits, and so on). Searches with the `gov` category add no search credits, and Instant adds none for `data.additionalResults`. Ultra adds the price of each paid source it called, up to 20 credits for the search. If scraping options are enabled, the standard scraping costs apply to each search result:
 
 - **Basic scrape**: 1 credit per webpage
 - **PDF parsing**: 1 credit per PDF page
