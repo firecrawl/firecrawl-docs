@@ -29,6 +29,10 @@ GET https://api.firecrawl.dev/v2/fresh-vertical-feed/curated/latest
 GET https://api.firecrawl.dev/v2/fresh-vertical-feed/global/latest
 GET https://api.firecrawl.dev/v2/fresh-vertical-feed/{vertical}/latest
 GET https://api.firecrawl.dev/v2/fresh-vertical-feed/{slug}/latest
+GET https://api.firecrawl.dev/v2/fresh-vertical-feed/curated/splits
+GET https://api.firecrawl.dev/v2/fresh-vertical-feed/global/splits
+GET https://api.firecrawl.dev/v2/fresh-vertical-feed/{vertical}/splits
+GET https://api.firecrawl.dev/v2/fresh-vertical-feed/{slug}/splits
 Authorization: Bearer fc-YOUR_API_KEY
 ```
 
@@ -40,11 +44,13 @@ Authorization: Bearer fc-YOUR_API_KEY
 | `/v2/fresh-vertical-feed/{vertical}/latest` | Scoped to one vertical: `newsroom-blogs`, `tech-support`, or `gov-hqi` (underscore aliases `newsroom_blogs`, `tech_support`, and `gov_hqi` are also accepted). | Enabled for organizations with curated or global feed access (`403` otherwise, including unknown verticals). |
 | `/v2/fresh-vertical-feed/{slug}/latest` | Custom feed scoped to your organization's configured sources, filters, and enrichments. | Enabled per organization for each granted feed slug (`403` if not granted or unknown, `404` if disabled or unavailable upstream). |
 
+The `curated`, `global`, dedicated vertical, and custom feed `/latest` routes each have a matching `/splits` route under the same path and access rules. `GET .../splits` costs no credits and returns disjoint, contiguous `{ "after", "through" }` cursor ranges so parallel workers can catch up over `/latest`.
+
 Authenticate every request with `Authorization: Bearer fc-YOUR_API_KEY`. Scoped API keys require the `search:write` scope (or `endpoints:write`). Legacy unscoped API keys work by default.
 
 Calling a dedicated vertical endpoint scopes results to that vertical's `subcategory`. Passing a conflicting or repeated `subcategory` query parameter returns `400`. If your organization's access is scoped to specific verticals or filters, requesting a vertical outside your scope returns `403`, and sending a conflicting query filter returns `400`.
 
-Only `GET` is supported. `GET` on an unknown or unauthorized feed slug or vertical returns `403`. The API returns `404` when an authorized custom feed is disabled or unavailable upstream, or when the path or HTTP method (other than `GET` or `HEAD`) does not match a Fresh Feed route. `HEAD` on any `/v2/fresh-vertical-feed/{slug}/latest` path returns `405` with `Allow: GET` and an empty body. The SDKs do not wrap these endpoints yet, so the examples on this page call them over HTTP.
+Only `GET` is supported. `GET` on an unknown or unauthorized feed slug or vertical returns `403`. The API returns `404` when an authorized custom feed is disabled or unavailable upstream. `HEAD` on a `/latest` or `/splits` path returns `405` with `Allow: GET` and an empty body. Other HTTP methods on a `/latest` or `/splits` path return `405` with `code: "METHOD_NOT_ALLOWED"`. The SDKs do not wrap these endpoints yet, so the examples on this page call them over HTTP.
 
 ## Try it
 
@@ -170,10 +176,11 @@ while (true) {
 
 ### High-throughput polling
 
-For high-volume feeds, combine larger pages, `gzip` compression, and continuous draining:
+For high-volume feeds, combine larger pages, `gzip` compression, continuous draining, and server-issued parallel catch-up:
 
 - **Use `limit=500` and `Accept-Encoding: gzip`.** Request `limit=500` on `curated`, dedicated vertical endpoints, and custom feeds (or on any feed with `content=false`), and send `Accept-Encoding: gzip` for the fastest compressed transfer on `content=true` responses.
 - **Drain while `more` is `true`.** Keep requesting immediately until `more` is `false` rather than capping each polling run to a fixed number of pages.
+- **Parallelize catch-up with `/splits` and `through`.** When a single sequential cursor cannot drain a backlog fast enough, request server-issued ranges from `/splits` and drain each bounded range concurrently with `after` and `through`.
 
 ```bash
 curl -s --compressed -H "Accept-Encoding: gzip" \
@@ -181,17 +188,244 @@ curl -s --compressed -H "Accept-Encoding: gzip" \
   -H "Authorization: Bearer $FIRECRAWL_API_KEY"
 ```
 
+### Parallel catch-up
+
+Instead of computing cursor boundaries on the client, call `GET .../splits` to partition `(after, head]` into disjoint, contiguous `{ "after", "through" }` ranges and drain each range with `GET .../latest?after=...&through=...`.
+
+- **Zero credits.** `/splits` runs no credit pre-check and costs no credits. It still enforces API key authentication, feed grants, account status, and your organization's per-minute request rate limit.
+- **Server-capped ranges.** `parts` defaults to `8` and accepts `1` to `4294967295`. The server returns at most `64` ranges on `curated`, `global`, and dedicated verticals, and can return fewer on custom feeds. It never returns more than `head - after` ranges. Always iterate over the returned `ranges` array instead of assuming `parts` ranges.
+- **Stateless plan.** `/splits` validates `since` (ISO 8601 timestamp only, because relative ages such as `1h` return `400` with `code: "invalid_query"`), `stream`, `agents`, `country`, `subcategory`, `host`, `domain`, and `region`. It returns a cursor partition without creating a server session or narrowing `head`. Send the exact same endpoint path, filters, `agents`, `stream`, and ISO 8601 `since` on every worker `/latest` call.
+- **Bounded ranges and switching back to single polling.** See `through` and `parts` in [Query parameters](#query-parameters) for exact syntax and bounds. On the terminal page of a bounded range (`more: false`), `next_after` advances to `through` even when the tail of the range is empty or filtered. If a subsequent `after` request without `through` finds no records past the cursor, the API compares `after` with the feed's head. An `after` above the head returns `400` with `code: "after_above_head"` and the current `head_seq`. A `head` from `/splits` is always a valid `after` cursor.
+
+Request splits for a cursor on `curated`:
+
+```bash
+curl -s --compressed \
+  "https://api.firecrawl.dev/v2/fresh-vertical-feed/curated/splits?after=1000&parts=4" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY"
+```
+
+Example `200` response from `/splits`:
+
+```json
+{
+  "feed": "curated",
+  "after": 1000,
+  "head": 1010,
+  "ranges": [
+    { "after": 1000, "through": 1002 },
+    { "after": 1002, "through": 1004 },
+    { "after": 1004, "through": 1007 },
+    { "after": 1007, "through": 1010 }
+  ]
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `feed` | string | The underlying feed name (`curated` or `global`) or the custom feed slug. On a dedicated vertical path such as `/newsroom-blogs/splits`, `feed` names the underlying feed, not the vertical. |
+| `after` | integer | The starting cursor passed in the request. |
+| `head` | integer | The feed's head cursor position captured for this plan. Save this value as your top-level cursor only after all ranges finish. `/splits` names this field `head`, while `/latest` and error bodies name it `head_seq`. |
+| `ranges` | array | Contiguous, disjoint `{ "after", "through" }` intervals covering `(after, head]`. Empty (`[]`) when `after == head`. |
+
+`/splits` does not emit the `X-Fresh-Feed-Records` header.
+
+To catch up in parallel:
+
+1. Call `GET .../splits?after=<cursor>&parts=<N>` with any filters and an ISO 8601 `since` timestamp (if needed). Persist `head` and `ranges` before starting workers so a crash resumes the same ranges instead of planning a new wave and re-reading records. If `ranges` is empty, you are caught up at `head`.
+2. Start a bounded pool of workers over the returned `ranges` array so request concurrency stays within your organization's rate limit.
+3. In each worker, call `GET .../latest?after=<worker_cursor>&through=<range.through>&limit=500` with `Accept-Encoding: gzip` and the exact same endpoint path, `stream`, filters, `agents`, and ISO 8601 `since`. Keep `through` fixed. Persist the returned records, then advance `worker_cursor` to `next_after`. Keep polling until `more` is `false`. An empty `events` array with `more: true` is not done.
+4. On `429`, `502`, `503`, or `504`, wait `Retry-After` seconds (or back off), cap retry attempts, lower worker concurrency if you hit `429`, and retry the same `(worker_cursor, through)` request. On `400` with `code: "through_above_head"` or `code: "after_above_head"`, do not retry blindly or rewind automatically. Inspect the returned `head_seq` and confirm your persisted cursor matches the feed before re-planning.
+5. Commit `head` as your top-level cursor only after every range finishes with `more: false`. Do not commit a worker's live `head_seq`, because new records can arrive above `head` while the wave drains and saving the higher value would skip them.
+
+<CodeGroup>
+
+```python Python
+import concurrent.futures
+import os
+import time
+
+import requests
+
+BASE_URL = "https://api.firecrawl.dev/v2/fresh-vertical-feed/curated"
+HEADERS = {
+    "Authorization": f"Bearer {os.environ['FIRECRAWL_API_KEY']}",
+    "Accept-Encoding": "gzip",
+}
+SHARED_FILTERS = {}  # for example {"since": "2026-11-14T00:00:00Z", "domain": "example.com"}
+WORKERS = 4
+MAX_ATTEMPTS = 5
+
+
+def save(record):
+    print(record["id"], record["url"])  # replace with your own storage
+
+
+def parse_retry_after(value, default=5):
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def get_with_retry(url, params):
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        response = requests.get(url, headers=HEADERS, params=params, timeout=60)
+        if response.status_code in (429, 502, 503, 504):
+            if attempt == MAX_ATTEMPTS:
+                response.raise_for_status()
+            delay = parse_retry_after(response.headers.get("Retry-After"), default=5 * attempt)
+            time.sleep(delay)
+            continue
+        if response.status_code == 400:
+            body = response.json()
+            code = body.get("code")
+            if code in ("after_above_head", "through_above_head"):
+                raise RuntimeError(f"{code}: head_seq={body.get('head_seq')}")
+            raise RuntimeError(f"400 ({code}): {body.get('error')}")
+        response.raise_for_status()
+        return response.json()
+
+
+def drain_range(range_item):
+    worker_cursor = range_item["after"]
+    through = range_item["through"]
+    while True:
+        params = {
+            **SHARED_FILTERS,
+            "after": worker_cursor,
+            "through": through,
+            "limit": 500,
+        }
+        page = get_with_retry(f"{BASE_URL}/latest", params)
+        for record in page["events"]:
+            save(record)
+        worker_cursor = page["next_after"]  # advance only after records are saved
+        if not page["more"]:
+            return worker_cursor
+
+
+cursor = 1000  # load your persisted top-level cursor
+plan = get_with_retry(
+    f"{BASE_URL}/splits",
+    {**SHARED_FILTERS, "after": cursor, "parts": 4},
+)
+# Persist plan["head"] and plan["ranges"] before starting workers.
+if plan["ranges"]:
+    worker_count = min(WORKERS, len(plan["ranges"]))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+        futures = [pool.submit(drain_range, item) for item in plan["ranges"]]
+        for future in futures:
+            future.result()
+cursor = plan["head"]  # commit only after every range returns more=False
+```
+
+```js Node.js
+const BASE_URL = "https://api.firecrawl.dev/v2/fresh-vertical-feed/curated";
+const headers = {
+  Authorization: `Bearer ${process.env.FIRECRAWL_API_KEY}`,
+  "Accept-Encoding": "gzip",
+};
+const sharedFilters = {}; // for example { since: "2026-11-14T00:00:00Z", domain: "example.com" }
+const WORKERS = 4;
+const MAX_ATTEMPTS = 5;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function save(record) {
+  console.log(record.id, record.url); // replace with your own storage
+}
+
+function parseRetryAfter(value, fallbackSeconds) {
+  const parsed = Number.parseInt(value ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackSeconds;
+}
+
+async function getWithRetry(url, query) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    const params = new URLSearchParams(query);
+    const response = await fetch(`${url}?${params}`, { headers });
+    if ([429, 502, 503, 504].includes(response.status)) {
+      if (attempt === MAX_ATTEMPTS) {
+        throw new Error(`${response.status}: ${await response.text()}`);
+      }
+      const delay = parseRetryAfter(response.headers.get("retry-after"), 5 * attempt);
+      await sleep(delay * 1000);
+      continue;
+    }
+    if (response.status === 400) {
+      const body = await response.json();
+      if (body.code === "after_above_head" || body.code === "through_above_head") {
+        throw new Error(`${body.code}: head_seq=${body.head_seq}`);
+      }
+      throw new Error(`400 (${body.code}): ${body.error}`);
+    }
+    if (!response.ok) throw new Error(`${response.status}: ${await response.text()}`);
+    return response.json();
+  }
+}
+
+async function drainRange(range) {
+  let workerCursor = range.after;
+  while (true) {
+    const page = await getWithRetry(`${BASE_URL}/latest`, {
+      ...sharedFilters,
+      after: String(workerCursor),
+      through: String(range.through),
+      limit: "500",
+    });
+    for (const record of page.events) save(record);
+    workerCursor = page.next_after; // advance only after records are saved
+    if (!page.more) return workerCursor;
+  }
+}
+
+let cursor = 1000; // load your persisted top-level cursor
+const plan = await getWithRetry(`${BASE_URL}/splits`, {
+  ...sharedFilters,
+  after: String(cursor),
+  parts: "4",
+});
+// Persist plan.head and plan.ranges before starting workers.
+if (plan.ranges.length > 0) {
+  let nextIndex = 0;
+  const workerCount = Math.min(WORKERS, plan.ranges.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < plan.ranges.length) {
+        const range = plan.ranges[nextIndex];
+        nextIndex += 1;
+        await drainRange(range);
+      }
+    }),
+  );
+}
+cursor = plan.head; // commit only after every range returns more=false
+```
+
+</CodeGroup>
+
+## API contract guarantees
+
+Build your consumer around these four guarantees:
+
+1. **Fixed sequence bounds, live eligibility.** A bounded range `(after, through]` with `through <= head_seq` never gains new records after `head_seq` is issued, because writers assign new positions strictly above `head_seq`. Each page read applies current eligibility rules. Content takedowns, domain blocks, source removals, retention pruning, or `robots.txt` updates (with `agents`) can remove records while a wave drains. A bounded range is not an immutable snapshot and does not emit deletion or retraction events.
+2. **`id` is record identity, and `seq` is stream position.** Deduplicate records by `id` (unique per crawled page version) and track pagination with cursor positions (`seq`, `next_after`, `through`). If a hidden record is later made visible again, it keeps its original `id` and receives a new, higher stream position above the current head rather than appearing behind an already-passed cursor. A new crawl update of the same `url` gets a new `id` and a new stream position.
+3. **64-bit integer positions.** Cursor positions (`after`, `through`, `before`, `next_after`, `next_before`, `head_seq`, `head`, and `seq`) are non-negative 64-bit integers (`0` to `9223372036854775807`) serialized as JSON numbers. Store them as 64-bit integers. Current positions are far below `2^53 - 1` (`9007199254740991`), so JavaScript numbers hold them without rounding.
+4. **Records older than 7 days can be removed, with no expiry error.** On `curated`, its dedicated verticals, and custom feeds, records older than `7` days can be removed. Neither `/latest` nor `/splits` returns an error when `after` points at removed records. `/latest` resumes from the oldest remaining eligible record. `/splits` still splits `(after, head]` by number, so early ranges can return empty `200` pages with `next_after: through` and `more: false`. Poll often enough that your cursor stays within 7 days.
+
 ## Query parameters
 
-Every parameter is optional. A request with an unknown parameter, a parameter sent twice, or a value that conflicts with the endpoint or your organization's feed scope returns `400` with a message naming the problem.
+Every parameter on `/latest` is optional. On `/splits`, `after` is required. A request with an unknown parameter, a parameter sent twice, or a value that conflicts with the endpoint or your organization's feed scope returns `400` with a typed `code` and an `error` message naming the problem.
 
 | Parameter | Values | Description |
 | --- | --- | --- |
-| `after` | Cursor integer | Records written after this cursor, oldest first. Start with `0`, then send the `next_after` from the previous response. Cannot be sent with `before`. |
-| `before` | Cursor integer | Records written before this cursor, newest first. Send the `next_before` from the previous response to page backward. Cannot be sent with `after`. |
-| `since` | Age or ISO 8601 timestamp | Only records written since that time, such as `15m`, `30m`, `1h`, `6h`, `2d`, or `2026-11-14T00:00:00Z`. A timestamp without an offset is interpreted as UTC. |
-| `limit` | `1` to `500` | Maximum records in one response. Defaults to `50`. With `content=false`, up to `500` on all feeds. With `content=true`, up to `500` on `curated`, dedicated vertical endpoints, and custom feeds, and up to `50` on `local` and `global`. Higher values up to `500` are clamped server-side when `content=true` on feeds with a lower content page cap, while values outside `1` to `500` return `400`. |
-| `content` | `true` or `false` | Defaults to `true` on `local`, `curated`, and `global`. On custom feeds, defaults to `false` unless the feed is configured to include HTML by default. Fresh Feed delivers raw `html` (not `markdown`). With `content=false`, every record sets `html` to `null` while preserving structured `extra` fields (such as `extra.product_fields`). Pass `content` explicitly when your consumer depends on one mode. |
+| `after` | Cursor integer (`0` to `9223372036854775807`) | Records written after this cursor, oldest first. Start with `0`, then send `next_after` from the previous response. Required on `/splits`. Must be canonical decimal (no signs, spaces, or multi-digit leading zeros) when sent with `through` or on `/splits`. Cannot be sent with `before`. |
+| `through` | Canonical cursor integer (`0` to `9223372036854775807`) | `/latest` only (rejected on `/splits`). Inclusive upper cursor bound returning records in `(after, through]` oldest first. Requires `after`, requires `through >= after`, and cannot be sent with `before` or a relative `since` age. When `after == through` and `through <= head_seq`, returns an empty `200` page with `next_after: through`, `more: false`, and costs no credits. On a terminal bounded page (`more: false`), `next_after` advances to `through`. Returns `400` (`through_above_head`) with `head_seq` when `through > head_seq`. |
+| `parts` | Positive canonical integer (`1` to `4294967295`) | `/splits` only (rejected on `/latest`). Desired number of disjoint ranges to split `(after, head]` into. Defaults to `8`. The server returns at most `64` ranges on `curated`, `global`, and dedicated verticals, can return fewer on custom feeds, and never returns more than `head - after` ranges. |
+| `before` | Cursor integer | `/latest` only (rejected on `/splits`). Records written before this cursor, newest first. Send `next_before` from the previous response to page backward. Cannot be sent with `after` or `through`. |
+| `since` | Age or ISO 8601 timestamp | Only records written since that time, such as `15m`, `30m`, `1h`, `6h`, `2d`, or `2026-11-14T00:00:00Z`. A timestamp without an offset is interpreted as UTC. Relative ages cannot be sent with `through` on `/latest` (`400` `relative_since_with_through`) or on `/splits` (`400` `invalid_query`). Pass an ISO 8601 timestamp instead. |
+| `limit` | `1` to `500` | `/latest` only (rejected on `/splits`). Maximum records in one response. Defaults to `50`. With `content=false`, up to `500` on all feeds. With `content=true`, up to `500` on `curated`, dedicated vertical endpoints, and custom feeds, and up to `50` on `local` and `global`. Higher values up to `500` are clamped server-side when `content=true` on feeds with a lower content page cap, while values outside `1` to `500` return `400`. |
+| `content` | `true` or `false` | `/latest` only (rejected on `/splits`). Defaults to `true` on `local`, `curated`, and `global`. On custom feeds, defaults to `false` unless the feed is configured to include HTML by default. Fresh Feed delivers raw `html` (not `markdown`). With `content=false`, every record sets `html` to `null` while preserving structured `extra` fields (such as `extra.product_fields`). Pass `content` explicitly when your consumer depends on one mode. |
 | `stream` | `default` or `full` | Defaults to `default`. Both streams exclude records isolated by per-feed robots policies. On custom feeds with a configured freshness window, `stream=default` restricts results to that window while `stream=full` returns all eligible records. On feeds without a freshness window, both return the same records. |
 | `subcategory` | `1` to `50` comma-separated subcategories supported by the feed | Filter parameter only (not emitted on individual records). Returns only records from sources in any listed subcategory. Local supports `restaurants`, `food_venues`, `hotels_lodging`, `attractions`, `tours_events`, and `local_services`. Curated and Global support vertical subcategories such as `newsroom_blogs`, `tech_support`, and `gov_hqi`. Conflicting values on `/{vertical}/latest` return `400`. |
 | `country` | `1` to `50` comma-separated ISO 3166-1 alpha-2 country codes (or `ZZ`) supported by the feed | Returns only records in any listed country (for example `AU`, `CA`, `GB`, `IE`, or `NZ` on Local, with the United Kingdom coded as `GB`). Curated supports 32 ISO 3166-1 alpha-2 country codes plus `ZZ` for global or multi-country sources, and Global supports ISO alpha-2 codes alongside `ZZ`. |
@@ -253,11 +487,24 @@ An example response to a request with `after`:
 | --- | --- |
 | `feed` | The feed name (`local`, `curated`, or `global`) or the custom feed's slug. |
 | `events` | The records. Oldest first with `after`, otherwise newest first. |
-| `next_after` | Present only with `after`. Send it as `after` on your next request. |
-| `more` | Present only with `after`. `true` when more records may be waiting, so request again right away. |
+| `next_after` | Present only with `after`. Send it as `after` on your next request. On bounded requests (`through`), advances to `through` on the terminal page (`more: false`) even when the tail is empty or filtered. On byte-cap splits (`more: true`), stops at the last returned record. |
+| `more` | Present only with `after`. `true` when more records may be waiting, so request again right away. An empty `events` array can still return `more: true` when filters or `agents` omit every record in a batch. |
 | `next_before` | Present only without `after`. Send it as `before` to get older records. `null` when there are no older records. |
+| `head_seq` | Present on `/latest` responses for `curated`, `global`, dedicated vertical endpoints, and custom feeds. The feed's head cursor position as of the read. |
 
 A response stops before `256 MiB` on `curated`, dedicated vertical endpoints, and custom feeds, or before `8 MiB` on `local` and `global`, so a page can hold fewer records than `limit` while more are waiting. The feed always returns at least one record even if that record alone exceeds the byte cap. `more` and `next_before` account for byte-cap splits.
+
+### Response headers
+
+| Header | When sent | Description |
+| --- | --- | --- |
+| `X-Fresh-Feed-Records` | `200` responses from `/latest` only | Non-negative base-10 integer equal to the exact count of records in `events` (including `0` for empty pages), matching the billable record count for that response. Omitted on `/splits` and on all error responses. |
+| `Retry-After` | `429` and upstream `503` responses | Whole seconds to wait before retrying the request. |
+| `Allow` | `405` responses | `GET` for `HEAD` requests, or `GET, HEAD` for other unsupported methods. |
+| `Content-Encoding` | Compressed responses | Present when the body is compressed (`gzip`, `zstd`, or `br`). |
+| `X-Request-Id` | Responses that reach a Fresh Feed route | Request identifier for tracing and support. |
+
+Server-to-server HTTP clients can read `X-Fresh-Feed-Records` directly without parsing the JSON body. Browser cross-origin `fetch()` calls cannot read custom response headers because CORS does not expose them.
 
 ### Record fields
 
@@ -497,22 +744,43 @@ Records with `content=true` carry raw HTML, so responses can be large. Send `Acc
 
 ## Errors
 
-Error responses return JSON with an `error` message (gateway errors also include `"success": false`), except `405` responses, which return an empty body.
+Fresh Feed error responses include a machine-readable `code` string alongside `error` (and `"success": false` on gateway responses). Some auth, billing, and rate-limit responses include additional diagnostic fields such as `retry_after_seconds`. Match on HTTP status and `code`, not on English `error` wording. `405` responses to `HEAD` return an empty body with `Allow: GET`.
 
-| Status | Meaning |
-| --- | --- |
-| `400` | A query parameter is invalid, unknown, repeated, or conflicts with the endpoint or your organization's feed scope (such as a conflicting `subcategory` on a vertical route, sending `before` and `after` together, a `limit` outside `1` to `500`, or an `after` cursor above the feed's newest cursor). The `error` message names the problem. |
-| `401` | The API key is missing or invalid. |
-| `402` | Insufficient credits for the request. On credit-billed feeds, the pre-check requires credits for `1` record on `local`, or up to `limit` records on `curated`, `global`, dedicated vertical, and custom feeds (defaulting to `50` when `limit` is omitted). For the pre-check, `curated`, dedicated vertical, and custom feeds are capped at `500` records regardless of `content`, while `global` is capped at `250` unless `content=false` is sent explicitly (`500` with `content=false`, even though `global` returns at most `50` records with `content=true`). Billing charges per returned record, and zero-record responses incur zero credits. |
-| `403` | The Fresh Feed API, requested feed slug, or vertical is not enabled for your organization, or the API key lacks the required scope. Also returned for `GET` requests to unknown feed slugs or verticals. |
-| `404` | An authorized custom feed is disabled or unavailable upstream, or the request path or HTTP method (other than `GET` or `HEAD`) does not match a Fresh Feed route. |
-| `405` | The request used `HEAD` on a `/v2/fresh-vertical-feed/{slug}/latest` path. Includes `Allow: GET` and an empty body. Use `GET`. |
-| `406` | `Accept-Encoding` rejects uncompressed responses and accepts none of `gzip`, `zstd`, or `br`. |
-| `429` | Your organization exceeded its rate limit. Wait for the number of seconds in the `Retry-After` header. |
-| `502` | The request could not be completed. Retry with the same cursor. |
-| `503` | The feed is temporarily unavailable or misconfigured for your organization. Retry the same request after the seconds in `Retry-After` (if present) or after a short backoff. |
-| `504` | The response did not start within 30 seconds. Retry with the same cursor. |
+When `after` or `through` exceeds the feed's head cursor, the `400` response also includes `head_seq`:
+
+```json
+{
+  "success": false,
+  "error": "through is above the feed's head_seq, 1010",
+  "code": "through_above_head",
+  "head_seq": 1010
+}
+```
+
+```json
+{
+  "success": false,
+  "error": "after is above the feed's highest seq, 1010",
+  "code": "after_above_head",
+  "head_seq": 1010
+}
+```
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| `400` | `invalid_query`, `relative_since_with_through`, `through_above_head`, `after_above_head` | A query parameter is invalid, unknown, repeated, or conflicts with the endpoint or your organization's feed scope. Sending a relative `since` age with `through` on `/latest` returns `relative_since_with_through`, while a relative `since` on `/splits` returns `invalid_query`. Sending `through` above the feed's head returns `through_above_head` with `head_seq`. Sending `after` above the feed's head on `/splits` or on an `after` request without `through` that finds no records past the cursor returns `after_above_head` with `head_seq`. |
+| `401` | `unauthorized` | The API key is missing or invalid. |
+| `402` | `insufficient_credits` (or a specific billing code such as `api_key_spend_limit` or `platform_managed_credits`) | Insufficient credits for the request. `/splits` never runs a credit pre-check or charges credits. On credit-billed `/latest` requests, the pre-check requires credits for `1` record on `local`, or up to `limit` records on `curated`, `global`, dedicated vertical, and custom feeds (defaulting to `50` when `limit` is omitted), capped at `500` on `curated`, dedicated verticals, and custom feeds. On `global`, the cap is `250`, or `500` with `content=false`. `global` returns at most `50` records per page with `content=true`, but the pre-check still reserves up to `250`. With `through`, the pre-check is at most `through - after`, so `after == through` skips it. Billing charges per returned record, and zero-record responses cost no credits. |
+| `403` | `forbidden` | The Fresh Feed API, requested feed slug, or vertical is not enabled for your organization, the API key lacks the required scope, or the account is not allowed to access the feed (enforced on both `/latest` and `/splits`). Also returned for `GET` requests to unknown feed slugs or verticals. |
+| `404` | `not_found` | An authorized custom feed is disabled or unavailable upstream. |
+| `405` | None (empty body) for `HEAD`, `METHOD_NOT_ALLOWED` for other methods | `HEAD` on a `/latest` or `/splits` path returns an empty body with `Allow: GET`. Other unsupported HTTP methods on a `/latest` or `/splits` path return `METHOD_NOT_ALLOWED`. Use `GET`. |
+| `406` | `not_acceptable` | `Accept-Encoding` rejects uncompressed responses and accepts none of `gzip`, `zstd`, or `br`. |
+| `429` | `rate_limited` | Your organization exceeded its request rate limit, or the custom feed is busy. Wait for the number of seconds in `Retry-After` and reduce parallel worker concurrency if needed. |
+| `451` | `unavailable_for_legal_reasons` | The request was blocked due to regional or legal restrictions. Includes `Cache-Control: no-store`. |
+| `502` | `upstream_error` | The request could not be completed upstream. Retry with the same cursor. |
+| `503` | `upstream_unavailable`, `service_unavailable` | `upstream_unavailable` when the feed is temporarily unavailable upstream (includes `Retry-After: 5`). `service_unavailable` when the feed is misconfigured for your organization or the auth backend is unavailable. Retry after `Retry-After` (if present) or a short backoff. |
+| `504` | `upstream_timeout` | The response did not start within 30 seconds. Retry with the same cursor. |
 
 ## Rate limits
 
-During the beta, each organization can make `100` requests per minute across Fresh Feed endpoints by default, shared across all of its API keys. Custom enterprise rate limits are available on request. A sync loop that waits 1 minute between quiet polls, or 15 to 60 minutes for batch polling, uses a small share of that limit.
+During the beta, each organization can make `100` requests per minute across Fresh Feed `/latest` and `/splits` endpoints by default, shared across all of its API keys and parallel catch-up workers. Custom enterprise rate limits are available on request. A sync loop that waits 1 minute between quiet polls, or 15 to 60 minutes for batch polling, uses a small share of that limit.
