@@ -181,6 +181,46 @@ The diff payload uses JSON paths into the extraction as keys. Each value is a `{
   Even if no tracked field changed but the surrounding markdown did, JSON-mode monitors still report `same` unless you also enable git-diff (see mixed mode below). The diff focuses purely on the fields in your schema.
 </Note>
 
+The reverse also holds. If the page's markdown is unchanged apart from whitespace, and the extraction has the same top-level fields as last time, the page reports `same` without comparing the JSON. Small differences between two extractions of the same content are not reported as changes. Adding or removing schema properties still produces a diff on the next check.
+
+#### Array items
+
+Arrays of objects are matched by identity, not by position, so inserting one item at the top of a list reports one addition instead of a change to every item after it. Firecrawl picks the identity field in this order:
+
+1. The `x-key` property on the array in your schema, for example `"x-key": "sku"`.
+2. Otherwise, the first of `id`, `url`, `href`, `link`, `slug`, `sku`, `guid`, or `title` that is present and non-empty on every item and unique within the list.
+
+Paths for matched items use `field=value` in the brackets in place of the index: `items[url="https://example.com/p/1"].price` for a string key, `items[id=42].price` for a number. Added items have `previous: null` and removed items have `current: null`, with the whole item on the other side:
+
+```json Keyed array diff
+{
+  "diff": {
+    "json": {
+      "items[url=\"https://example.com/p/new\"]": {
+        "previous": null,
+        "current": { "url": "https://example.com/p/new", "title": "New product", "price": "$15" }
+      },
+      "items[url=\"https://example.com/p/2\"].price": {
+        "previous": "$20",
+        "current": "$18"
+      },
+      "items[url=\"https://example.com/p/3\"]": {
+        "previous": { "url": "https://example.com/p/3", "title": "Retired product", "price": "$30" },
+        "current": null
+      }
+    }
+  }
+}
+```
+
+Lists of plain values, and lists of objects with no usable identity field, are aligned on their unchanged items, so a single insertion or removal does not shift the rest. These paths keep a numeric index: the current index for added and changed items, and the previous index for removed items. If a removed item's previous index matches an added item's current index, the two merge into one `items[N]` entry whose `previous` is the removed item and whose `current` is the added item. If the index is already used by a changed item, the removed item's path is `items[previous N]`. Reordering keyed items without changing them reports nothing.
+
+An entry with `previous: null` reliably marks a new item only when items are matched by an identifier that stays the same across checks, such as an explicit `x-key` or any of the automatic fields other than `title` (`id`, `url`, `href`, `link`, `slug`, `sku`, `guid`). When matching falls back to `title` or to positional alignment, a renamed title or a shifted list can show up as a new item, or hide one. If exact new-item detection matters, include a stable `url` or `id` field in your schema, or compare `snapshot.json` against the previous extraction by URL.
+
+<Warning>
+  If you parse `diff.json` keys, accept `[field=value]` and `[previous N]` segments as well as numeric indices like `[0]`. A string value in `[field=value]` is JSON-encoded, so quotes inside it are escaped.
+</Warning>
+
 ### Mixed mode (JSON + git-diff)
 
 If you want both the structured per-field diff **and** the raw markdown unified diff, pass both modes:
