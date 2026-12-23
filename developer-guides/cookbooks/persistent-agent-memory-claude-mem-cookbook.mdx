@@ -1,0 +1,192 @@
+---
+title: "Persistent Cross-Session Memory for Firecrawl Agents with Claude-Mem"
+description: "Pair Firecrawl live web search and scraping with Claude-Mem persistent local memory over MCP so research agents retain findings across sessions"
+og:title: "Firecrawl + Claude-Mem Persistent Agent Memory | Firecrawl"
+og:description: "Pair Firecrawl live web extraction with Claude-Mem cross-session memory over MCP."
+last-reviewed: "2026-12-22"
+---
+
+Firecrawl gives your agent live web search, scraping, and structured extraction. [Claude-Mem](https://github.com/thedotmack/claude-mem) adds local-first persistent memory across sessions using SQLite and FTS5 hybrid recall over MCP.
+
+Pairing both servers lets an agent research a site once with Firecrawl, record the key findings and decisions in Claude-Mem, and recall them in future sessions without re-scraping the same pages.
+
+## How the two servers fit together
+
+| Layer | Server | Responsibility |
+|---|---|---|
+| Live web context | [Firecrawl MCP](/mcp-server) | Search the web, scrape pages to clean Markdown, crawl documentation, and extract structured data |
+| Cross-session memory | [Claude-Mem](https://github.com/thedotmack/claude-mem) | Persist session findings in local SQLite, search prior observations (`search` → `timeline` → `get_observations`), and save durable notes (`save_memory`) |
+
+## Prerequisites
+
+- Node.js 20.19+ (or 22.12+) and [Bun](https://bun.sh) for the local Claude-Mem worker
+- A Firecrawl API key from [firecrawl.dev](https://www.firecrawl.dev/app/api-keys) (or keyless access via [Firecrawl MCP](/mcp-server))
+- No API key is required for local Claude-Mem (`npx -y claude-mem@17.18.1 mcp`)
+
+## Setup in any MCP client
+
+Add both **Firecrawl** and **Claude-Mem** to your client's MCP configuration (Claude Code, Cursor, OpenCode, DeepChat, or any stdio/Streamable-HTTP MCP host):
+
+```json
+{
+  "mcpServers": {
+    "firecrawl": {
+      "command": "npx",
+      "args": ["-y", "firecrawl-mcp"],
+      "env": {
+        "FIRECRAWL_API_KEY": "fc-YOUR-API-KEY"
+      }
+    },
+    "claude-mem": {
+      "command": "npx",
+      "args": ["-y", "claude-mem@17.18.1", "mcp"]
+    }
+  }
+}
+```
+
+<Note>
+  Prefer a hosted MCP connection with OAuth 2.1 PKCE instead of a local stdio process? Point your MCP client to Firecrawl's hosted endpoint (`https://mcp.firecrawl.dev/v2/mcp-search`) and Claude-Mem's hosted OAuth 2.1 endpoint (`https://cmem.ai/api/mcp`).
+</Note>
+
+### Claude Code quick setup
+
+```bash
+claude mcp add --web firecrawl https://mcp.firecrawl.dev/v2/mcp-search
+claude mcp add claude-mem -- npx -y claude-mem@17.18.1 mcp
+```
+
+## Research workflow across sessions
+
+### Session 1: Research and save durable findings
+
+Ask your agent to gather live documentation with Firecrawl and persist the distilled findings to Claude-Mem:
+
+1. Use Firecrawl (`firecrawl_search` or `firecrawl_scrape`) to fetch the target documentation or changelog pages.
+2. Call Claude-Mem's `save_memory` tool to store the verified facts, configuration values, and source URLs scoped to your current project.
+
+### Session 2: Recall before re-scraping
+
+In a later session, instruct your agent to check Claude-Mem first using its 3-step progressive disclosure pattern:
+
+1. `search` — fetch a compact index of matching observation IDs for your topic.
+2. `timeline` — inspect surrounding context around the relevant IDs to see whether a decision was later updated.
+3. `get_observations` — hydrate only the specific observation IDs needed, falling back to Firecrawl only when fresh live web data is required.
+
+## Programmatic Python pipeline
+
+You can also connect the [Firecrawl Python SDK](/sdks/python) directly to a local Claude-Mem worker (started with `npx -y claude-mem@17.18.1 start`, listening on `http://127.0.0.1:<37700 + uid % 100>` or `CLAUDE_MEM_WORKER_PORT` unless `CLAUDE_MEM_URL` is set) so scripts check existing memory first and scrape with Firecrawl only when no matching notes exist:
+
+```python
+import hashlib
+import json
+import os
+import urllib.parse
+import urllib.request
+from firecrawl import Firecrawl
+
+PROJECT = os.environ.get("CLAUDE_MEM_PROJECT", "firecrawl-research")
+
+
+def resolve_claude_mem_url() -> str:
+    explicit = os.environ.get("CLAUDE_MEM_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+
+    data_dir = os.path.expanduser(
+        os.environ.get("CLAUDE_MEM_DATA_DIR", "~/.claude-mem").strip() or "~/.claude-mem"
+    )
+    settings_path = os.path.join(data_dir, "settings.json")
+    settings: dict = {}
+    try:
+        with open(settings_path, encoding="utf-8-sig") as handle:
+            doc = json.load(handle)
+        if isinstance(doc, dict):
+            nested = doc.get("env")
+            settings = nested if isinstance(nested, dict) else doc
+    except (OSError, ValueError):
+        settings = {}
+
+    port = os.environ.get("CLAUDE_MEM_WORKER_PORT", "").strip()
+    if not port:
+        raw_port = settings.get("CLAUDE_MEM_WORKER_PORT")
+        if isinstance(raw_port, (str, int)) and not isinstance(raw_port, bool):
+            port = str(raw_port).strip()
+    if not port:
+        if hasattr(os, "getuid"):
+            port = str(37700 + os.getuid() % 100)
+        else:
+            digest = hashlib.sha256(os.path.abspath(data_dir).encode("utf-8")).digest()[:4]
+            port = str(37700 + int.from_bytes(digest, "big") % 100)
+
+    host = (
+        os.environ.get("CLAUDE_MEM_WORKER_HOST", "").strip()
+        or str(settings.get("CLAUDE_MEM_WORKER_HOST") or "127.0.0.1").strip()
+    )
+    return f"http://{host}:{port}"
+
+
+CLAUDE_MEM_URL = resolve_claude_mem_url()
+
+
+def recall_memory(query: str, limit: int = 5) -> str:
+    params = urllib.parse.urlencode({"query": query, "project": PROJECT, "limit": limit})
+    with urllib.request.urlopen(f"{CLAUDE_MEM_URL}/api/search?{params}", timeout=5) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def has_matching_memory(payload: str) -> bool:
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    for key in ("results", "observations", "content"):
+        items = data.get(key)
+        if isinstance(items, list) and len(items) > 0:
+            return True
+    return False
+
+
+def save_memory(title: str, text: str, source_url: str) -> None:
+    payload = json.dumps({
+        "project": PROJECT,
+        "title": title,
+        "text": f"{text}\n\nSource: {source_url}",
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{CLAUDE_MEM_URL}/api/memory/save",
+        data=payload,
+        headers={"content-type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        body = json.loads(resp.read().decode("utf-8", errors="replace"))
+    if not isinstance(body, dict) or body.get("success") is not True:
+        raise RuntimeError(f"Claude-Mem save failed: {body!r}")
+
+
+def research_url(url: str, topic: str) -> str:
+    prior = recall_memory(topic)
+    if has_matching_memory(prior):
+        return prior
+
+    firecrawl = Firecrawl(api_key=os.environ["FIRECRAWL_API_KEY"])
+    doc = firecrawl.scrape(url, formats=["markdown"])
+    markdown = getattr(doc, "markdown", "") or ""
+    excerpt = markdown[:2000].strip()
+    if excerpt:
+        save_memory(title=f"Firecrawl research: {topic}", text=excerpt, source_url=url)
+    return recall_memory(topic)
+```
+
+## Why pair persistent memory with live scraping
+
+In a sealed held-out long-history recall benchmark (`gemini-2.5-flash`, `seed=20261222`, 4 unseen workspaces × 64 notes = 256 notes, 72 unseen questions across multi-revision updates and prior-decision lookups), Claude-Mem Hybrid ranked first overall at **60/72 (83.3%)** (`87.5% Ret@k`, `12/12` prior-decision recall, `12/12` workspace isolation), compared with `45/72` (62.5%) for a static monorepo markdown file proxy and `12/72` (16.7%) for a 5-turn sliding window. *(Caveat: proxy baselines isolate retrieval mechanics rather than full vendor runtimes.)*
+
+## Related links
+
+- [Firecrawl MCP Server](/mcp-server)
+- [Firecrawl Python SDK](/sdks/python)
+- [Claude-Mem on GitHub](https://github.com/thedotmack/claude-mem)
