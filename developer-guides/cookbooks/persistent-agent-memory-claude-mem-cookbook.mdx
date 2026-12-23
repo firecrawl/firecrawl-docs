@@ -75,23 +75,78 @@ In a later session, instruct your agent to check Claude-Mem first using its 3-st
 
 ## Programmatic Python pipeline
 
-You can also connect the [Firecrawl Python SDK](/sdks/python) directly to a local Claude-Mem worker (`http://127.0.0.1:37777` by default, started with `npx -y claude-mem@17.18.1 start`) so scripts persist scraped research and recall prior notes before hitting the network again:
+You can also connect the [Firecrawl Python SDK](/sdks/python) directly to a local Claude-Mem worker (started with `npx -y claude-mem@17.18.1 start`, listening on `http://127.0.0.1:<37700 + uid % 100>` or `CLAUDE_MEM_WORKER_PORT` unless `CLAUDE_MEM_URL` is set) so scripts check existing memory first and scrape with Firecrawl only when no matching notes exist:
 
 ```python
+import hashlib
 import json
 import os
 import urllib.parse
 import urllib.request
 from firecrawl import Firecrawl
 
-CLAUDE_MEM_URL = os.environ.get("CLAUDE_MEM_URL", "http://127.0.0.1:37777").rstrip("/")
 PROJECT = os.environ.get("CLAUDE_MEM_PROJECT", "firecrawl-research")
+
+
+def resolve_claude_mem_url() -> str:
+    explicit = os.environ.get("CLAUDE_MEM_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+
+    data_dir = os.path.expanduser(
+        os.environ.get("CLAUDE_MEM_DATA_DIR", "~/.claude-mem").strip() or "~/.claude-mem"
+    )
+    settings_path = os.path.join(data_dir, "settings.json")
+    settings: dict = {}
+    try:
+        with open(settings_path, encoding="utf-8-sig") as handle:
+            doc = json.load(handle)
+        if isinstance(doc, dict):
+            nested = doc.get("env")
+            settings = nested if isinstance(nested, dict) else doc
+    except (OSError, ValueError):
+        settings = {}
+
+    port = os.environ.get("CLAUDE_MEM_WORKER_PORT", "").strip()
+    if not port:
+        raw_port = settings.get("CLAUDE_MEM_WORKER_PORT")
+        if isinstance(raw_port, (str, int)) and not isinstance(raw_port, bool):
+            port = str(raw_port).strip()
+    if not port:
+        if hasattr(os, "getuid"):
+            port = str(37700 + os.getuid() % 100)
+        else:
+            digest = hashlib.sha256(os.path.abspath(data_dir).encode("utf-8")).digest()[:4]
+            port = str(37700 + int.from_bytes(digest, "big") % 100)
+
+    host = (
+        os.environ.get("CLAUDE_MEM_WORKER_HOST", "").strip()
+        or str(settings.get("CLAUDE_MEM_WORKER_HOST") or "127.0.0.1").strip()
+    )
+    return f"http://{host}:{port}"
+
+
+CLAUDE_MEM_URL = resolve_claude_mem_url()
 
 
 def recall_memory(query: str, limit: int = 5) -> str:
     params = urllib.parse.urlencode({"query": query, "project": PROJECT, "limit": limit})
     with urllib.request.urlopen(f"{CLAUDE_MEM_URL}/api/search?{params}", timeout=5) as resp:
         return resp.read().decode("utf-8", errors="replace")
+
+
+def has_matching_memory(payload: str) -> bool:
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    for key in ("results", "observations", "content"):
+        items = data.get(key)
+        if isinstance(items, list) and len(items) > 0:
+            return True
+    return False
 
 
 def save_memory(title: str, text: str, source_url: str) -> None:
@@ -106,11 +161,17 @@ def save_memory(title: str, text: str, source_url: str) -> None:
         headers={"content-type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=5):
-        pass
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        body = json.loads(resp.read().decode("utf-8", errors="replace"))
+    if not isinstance(body, dict) or body.get("success") is not True:
+        raise RuntimeError(f"Claude-Mem save failed: {body!r}")
 
 
 def research_url(url: str, topic: str) -> str:
+    prior = recall_memory(topic)
+    if has_matching_memory(prior):
+        return prior
+
     firecrawl = Firecrawl(api_key=os.environ["FIRECRAWL_API_KEY"])
     doc = firecrawl.scrape(url, formats=["markdown"])
     markdown = getattr(doc, "markdown", "") or ""
