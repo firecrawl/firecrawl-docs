@@ -100,24 +100,23 @@ export const McpClientSelector = ({ variant = "agent", showSeeAll = true } = {})
     },
     {
       id: "cursor",
-      name: "Cursor",
-      detail: "One click",
+      name: "Grok Build",
+      detail: "Formerly Cursor",
       icon: "/images/agent-clients/cursor.svg",
       iconClassName: "fc-client-icon-mono",
       code: cursorConfig,
       codeLabel: "mcp.json",
       installUrl: cursorInstallUrl,
       description:
-        "Install the hosted MCP server in one click, or copy the configuration below.",
+        "Cursor is now called Grok Build. Install the hosted MCP server in one click, or copy the configuration below.",
       hint: isHuman ? (
         <>
-          Open <strong>Cursor Settings</strong>, select <strong>MCP</strong>, and complete the
-          Firecrawl sign-in.
+          Open <strong>Customize</strong> in Grok Build and complete the Firecrawl sign-in.
         </>
       ) : (
         <>
-          Open <strong>Cursor Settings</strong>, select <strong>MCP</strong>, and confirm{" "}
-          <strong>firecrawl</strong> is connected.
+          Open <strong>Customize</strong> in Grok Build and confirm <strong>firecrawl</strong> is
+          connected.
         </>
       ),
     },

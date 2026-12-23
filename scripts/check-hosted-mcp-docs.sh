@@ -159,7 +159,7 @@ if [ "$actual_clients" != "$expected_clients" ]; then
 fi
 # Every tab carries a sublabel under the client name; a missing one renders an
 # empty cell and misaligns the tab strip.
-for client_name in 'name: "Codex"' 'name: "Claude Code"' 'name: "Cursor"' 'name: "OpenCode"'; do
+for client_name in 'name: "Codex"' 'name: "Claude Code"' 'name: "Grok Build"' 'name: "OpenCode"'; do
   if ! grep -A1 -F -- "$client_name" "$selector" | grep -Fq 'detail:'; then
     echo "expected a detail sublabel directly after $client_name in $selector" >&2
     exit 1

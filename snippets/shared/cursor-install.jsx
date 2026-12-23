@@ -8,7 +8,7 @@ export const CursorInstallButton = () => {
       <div className="fc-openai-install-actions">
         <a className="fc-agent-prompt-button" href={installUrl}>
           <img src="/images/agent-clients/cursor.svg" width="20" height="20" alt="" />
-          Add to Cursor
+          Add to Grok Build
           <span aria-hidden="true">↗</span>
         </a>
       </div>
