@@ -268,7 +268,7 @@ forbid ai-onboarding.mdx 'RklSRUNSQVdMX0FQSV9LRVk'
 require "$tools_page" "Start with [Get Started](/mcp-server)"
 require "$tools_page" "The former Extract MCP tool is deprecated"
 require "$tools_page" '`firecrawl_crawl` normally starts a crawl and polls it to a terminal state before returning.'
-require "$tools_page" '`firecrawl_agent` is asynchronous'
+forbid "$tools_page" '`firecrawl_agent` is asynchronous'
 require "$tools_page" 'If the configured URL is `/v2/mcp-oauth`, sign in again through the client.'
 require "$local_page" "Node.js 22 or newer"
 require "$local_page" "npx -y firecrawl-mcp@latest"
