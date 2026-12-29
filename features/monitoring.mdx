@@ -61,6 +61,10 @@ Every create call returns the new monitor with its normalized cron, computed `ne
 
 <CreateOutput />
 
+<Note>
+  When PDF parsing is enabled, PDFs bill per document page, but page counts are unknown until a PDF is fetched. The initial estimate counts each PDF as one page, then refreshes automatically after each completed check using the page counts it discovered.
+</Note>
+
 ## Goals and judging
 
 Add a plain-language `goal` when you only want to be alerted for meaningful changes. If `goal` is present and `judgeEnabled` is omitted, Firecrawl enables judging automatically. Judging runs on changed pages and returns a `judgment` with `meaningful`, `confidence`, `reason`, and `meaningfulChanges`.
@@ -181,6 +185,46 @@ The diff payload uses JSON paths into the extraction as keys. Each value is a `{
   Even if no tracked field changed but the surrounding markdown did, JSON-mode monitors still report `same` unless you also enable git-diff (see mixed mode below). The diff focuses purely on the fields in your schema.
 </Note>
 
+The reverse also holds. If the page's markdown is unchanged apart from whitespace, and the extraction has the same top-level fields as last time, the page reports `same` without comparing the JSON. Small differences between two extractions of the same content are not reported as changes. Adding or removing schema properties still produces a diff on the next check.
+
+#### Array items
+
+Arrays of objects are matched by identity, not by position, so inserting one item at the top of a list reports one addition instead of a change to every item after it. Firecrawl picks the identity field in this order:
+
+1. The `x-key` property on the array in your schema, for example `"x-key": "sku"`.
+2. Otherwise, the first of `id`, `url`, `href`, `link`, `slug`, `sku`, `guid`, or `title` that is present and non-empty on every item and unique within the list.
+
+Paths for matched items use `field=value` in the brackets in place of the index: `items[url="https://example.com/p/1"].price` for a string key, `items[id=42].price` for a number. Added items have `previous: null` and removed items have `current: null`, with the whole item on the other side:
+
+```json Keyed array diff
+{
+  "diff": {
+    "json": {
+      "items[url=\"https://example.com/p/new\"]": {
+        "previous": null,
+        "current": { "url": "https://example.com/p/new", "title": "New product", "price": "$15" }
+      },
+      "items[url=\"https://example.com/p/2\"].price": {
+        "previous": "$20",
+        "current": "$18"
+      },
+      "items[url=\"https://example.com/p/3\"]": {
+        "previous": { "url": "https://example.com/p/3", "title": "Retired product", "price": "$30" },
+        "current": null
+      }
+    }
+  }
+}
+```
+
+Lists of plain values, and lists of objects with no usable identity field, are aligned on their unchanged items, so a single insertion or removal does not shift the rest. These paths keep a numeric index: the current index for added and changed items, and the previous index for removed items. If a removed item's previous index matches an added item's current index, the two merge into one `items[N]` entry whose `previous` is the removed item and whose `current` is the added item. If the index is already used by a changed item, the removed item's path is `items[previous N]`. Reordering keyed items without changing them reports nothing.
+
+An entry with `previous: null` reliably marks a new item only when items are matched by an identifier that stays the same across checks, such as an explicit `x-key` or any of the automatic fields other than `title` (`id`, `url`, `href`, `link`, `slug`, `sku`, `guid`). When matching falls back to `title` or to positional alignment, a renamed title or a shifted list can show up as a new item, or hide one. If exact new-item detection matters, include a stable `url` or `id` field in your schema, or compare `snapshot.json` against the previous extraction by URL.
+
+<Warning>
+  If you parse `diff.json` keys, accept `[field=value]` and `[previous N]` segments as well as numeric indices like `[0]`. A string value in `[field=value]` is JSON-encoded, so quotes inside it are escaped.
+</Warning>
+
 ### Mixed mode (JSON + git-diff)
 
 If you want both the structured per-field diff **and** the raw markdown unified diff, pass both modes:
@@ -216,7 +260,7 @@ When a monitor has a `webhook`, Firecrawl can send two monitor events:
 
 `success` is `true` when the check completed without page errors. It is `false` for failed or partial checks, and `error` contains the failure reason when available.
 
-Your endpoint must answer with a `2xx` status within 10 seconds. Failed deliveries are retried three times, after 1, 5, and 15 minutes, and the webhook is marked as failed after that. See [Timeouts and retries](/webhooks/overview#timeouts--retries) for the full table.
+Your endpoint must answer with a `2xx` status within 10 seconds. Failed deliveries are retried three times, after 1, 5, and 15 minutes, and the webhook is marked as failed after that. See [Timeouts and retries](/webhooks/overview#timeouts-%26-retries) for the full table.
 
 ### Email
 
@@ -238,14 +282,32 @@ When a new recipient is added to a monitor, Firecrawl sends them an email contai
 You can also have monitor notifications delivered to a Slack channel.
 
 <Note>
-  Slack notifications are a dashboard-only feature. They can only be configured through the [monitoring dashboard](https://www.firecrawl.dev/app/monitoring), not through the API or SDKs.
+  Your team must connect a Slack workspace once through the [monitoring dashboard](https://www.firecrawl.dev/app/monitoring) (**Add to Slack**). After that, you can configure Slack notifications from the dashboard or with `notification.slack` in the API.
 </Note>
 
-To set up Slack notifications:
+To connect Slack and set up notifications in the dashboard:
 
 1. Open the [monitoring dashboard](https://www.firecrawl.dev/app/monitoring). You can add Slack notifications while creating a new monitor, or add them to a monitor that already exists.
 2. During monitor creation, or once you've selected an existing monitor, scroll to **Notifications** and select **Slack**.
 3. You'll be prompted to proceed through OAuth. Complete the flow and select the workspace and channel you want to receive notifications in.
+
+Once the workspace is connected, you can set Slack notifications on `POST /v2/monitor` or `PATCH /v2/monitor/{monitorId}` with a channel ID from that workspace:
+
+```json
+{
+  "notification": {
+    "slack": {
+      "enabled": true,
+      "channelId": "C0123456789",
+      "channelName": "monitoring-alerts"
+    }
+  }
+}
+```
+
+`channelId` is required when `enabled` is `true`. To find a channel ID in Slack, open the channel, click its name to view channel details, and copy the ID shown at the bottom of the **About** tab.
+
+If your team has not connected Slack, a request that enables Slack or changes the channel returns `400` with a link to the dashboard. Requests that leave an existing Slack configuration unchanged still succeed, so a monitor stays editable even if the Slack connection is later removed.
 
 ## Check results
 
@@ -292,14 +354,27 @@ If you want a streak or a rate, derive it from the checks list. `GET /v2/monitor
 
 ### Automatic pausing
 
-Firecrawl pauses a monitor in one case. When a monitor runs on credits granted through a [partner integration](/partner-credits) and the partner withdraws that job, every check is skipped with `skipped_no_credits` and an error saying the partner has revoked the job. That condition never clears on its own, so after three consecutive skips of that kind Firecrawl sets the monitor's `status` to `paused` and clears `nextRunAt`, which stops the schedule.
+Firecrawl pauses a monitor in the cases below. When a monitor runs on credits granted through a [partner integration](/partner-credits) and the partner withdraws that job, every check is skipped with `skipped_no_credits` and an error saying the partner has revoked the job. That condition never clears on its own, so after three consecutive skips of that kind Firecrawl sets the monitor's `status` to `paused` and clears `nextRunAt`, which stops the schedule.
 
 Two things follow from this.
 
 - Running out of credits does not pause a monitor. A team over its balance keeps its schedule and keeps recording `skipped_no_credits` checks until credits are available again.
 - The pause is a state change, not a notification. There is no pause webhook event and no pause email. Read `status` on the monitor to see it, and use `PATCH /v2/monitor/{monitorId}` to set it back to `active` once the underlying access is restored.
 
+Firecrawl also pauses a monitor when its team turns on required [zero data retention](#zero-data-retention-teams), or when AI features are turned off for its organization. The next scheduled check is recorded as `failed` with an `error` that names the reason, and the monitor's `status` becomes `paused`.
+
 A paused monitor keeps its configuration and its check history. Pausing is not deleting.
+
+## Zero data retention teams {#zero-data-retention-teams}
+
+Monitoring is not available on teams that require [Zero Data Retention](/security#data-handling-and-zero-data-retention). A monitor compares each check with snapshots of earlier ones, so it needs data that ZDR does not keep. This applies when your team has ZDR turned on for every scrape, or for every search when a monitor has a search target.
+
+On such a team:
+
+- Creating, updating, or running a monitor returns HTTP 400 with the error `Monitoring requires retained snapshots and diffs, and is not supported for zero data retention teams.`
+- Monitors created before ZDR was turned on are paused at their next scheduled check. That check is recorded as `failed` with the error `Monitoring is not supported for zero data retention teams, so this monitor was paused.` The monitor keeps its configuration and check history, and it cannot be set back to `active` while the team requires ZDR.
+
+A team where ZDR is optional per request can use monitoring, and its monitor checks run without ZDR. To use both, keep your monitors on a separate team that does not require ZDR.
 
 ## Pricing
 

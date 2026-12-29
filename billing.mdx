@@ -3,11 +3,14 @@ title: "Billing"
 description: "How Firecrawl billing, credits, and plans work"
 og:title: "Billing | Firecrawl"
 og:description: "How Firecrawl billing, credits, and plans work"
+last-reviewed: "2026-12-28"
 ---
+
+import { providerCredits, providerCost } from "/snippets/generated/provider-facts.mdx";
 
 ## Overview
 
-Firecrawl billing is **credit-based**. Every API call that you make consumes credits. The number of credits depends on the endpoint and the options that you use. Your plan gives you a monthly credit allotment. Pay-as-you-go adds more credits when the allotment runs out.
+Firecrawl billing is **credit-based**. Every API call that you make consumes credits. The number of credits depends on the endpoint and the options that you use. Your plan gives you a monthly credit allotment, and you can buy more credits when you need them. Without a paid plan, an account with a single team can add a card and use [pay-as-you-go](#pay-as-you-go) at 2 USD per 1,000 credits.
 
 For current plan pricing, visit the [Firecrawl pricing page](https://www.firecrawl.dev/pricing).
 
@@ -27,8 +30,8 @@ Credits are the unit of usage in Firecrawl. Each plan includes a monthly credit 
 | **Crawl** | 1 credit / page | Scrape an entire website by following links from a starting URL. The same per-page scrape option costs apply to each page crawled. |
 | **Map** | 1 credit / call | Discover all URLs on a website without scraping their content. |
 | **Search** | 2 credits / 10 results | Search the web and optionally scrape the results. Rounded up per 10 results (e.g., 11 results = 4 credits). Additional per-page scrape costs apply to each result that is scraped. See [here](/features/search#zero-data-retention-zdr) for enterprise ZDR search pricing. |
+| **Alexandria** | Free to discover; listed price per tool run | Finding data tools with Search or Find Tools is free. Running a tool bills the credits listed on it (`creditsCost`), and each result repeats what it cost. The Government and Research Index tools are free. See [Firecrawl Alexandria pricing](/features/alexandria#pricing-and-access). |
 | **Interact** | 2–7 credits / browser minute | Interactive browser sandbox session, billed per browser minute with a one-minute minimum. Sessions that use a `prompt` bill at 7 credits / browser minute; sessions without a prompt (Playwright `code` only) bill at 2 credits / browser minute. [Zero Data Retention](/features/interact#zero-data-retention-zdr) sessions add 2 credits / browser minute (9 with a prompt, 4 code-only). |
-| **Agent** | Dynamic | Autonomous web research agent. 5 daily runs free; usage-based pricing beyond that. See [here](/features/agent#zdr-pricing) for ZDR agent pricing. |
 
 ### Additional credit costs for scrape options
 
@@ -37,6 +40,7 @@ Certain scrape options add credits on top of the base cost per page:
 | Option | Additional Cost | Description |
 |--------|----------------|-------------|
 | PDF parsing | +1 credit / PDF page | Extract content from PDF documents |
+| Unparsed PDF over 10 MB | +1 credit / PDF page | A PDF returned as raw base64 (the `rawBase64` format, or `parsers: []`) bills per page, like a parsed PDF, when the file is larger than 10 MB. Unparsed PDFs of 10 MB or less, and other raw files, stay at 1 credit |
 | JSON format (LLM extraction) | +4 credits / page | Use an LLM to extract structured JSON data from the page |
 | Prompt injection check | +4 credits / page | Opt-in `checkPromptInjection` scrape option, available with any format (see [Prompt injection detection](/features/llm-extract#prompt-injection-detection)). If the scrape fails after the check has run, 5 credits are billed. See [When credits are charged](#when-credits-are-charged). |
 | Zero Data Retention (ZDR) | +1 credit / page | Ensures no data is persisted beyond the request (see [Scrape ZDR](/features/scrape#zero-data-retention-zdr)) |
@@ -50,14 +54,17 @@ Certain scrape options add credits on top of the base cost per page:
 
 These modifiers stack. For example, scraping a page with both JSON format and Zero Data Retention costs **1 + 4 + 1 = 6 credits** per page, and JSON format with PII redaction costs **1 + 4 + 4 = 9 credits**. These same modifiers apply to the Crawl and Search endpoints since they use scrape internally for each page.
 
-Provider-routed URLs (LinkedIn, Instagram, TikTok video pages, and X/Twitter) are answered by third-party data providers and priced at provider rates in place of the 1-credit scrape base across `/scrape`, `/batch/scrape`, and `/search` with `scrapeOptions`. See [Provider-routed URLs](#provider-routed-urls) and [X (x.com) billing](#x-xcom-billing) at the bottom of this page.
+Provider-routed URLs (LinkedIn, Instagram, TikTok video pages, and X/Twitter) are answered by third-party data providers and priced at provider rates in place of the 1-credit scrape base across `/scrape`, `/batch/scrape`, and `/search` with `scrapeOptions`. See [Provider-routed URLs](#provider-routed-urls) and [X (x.com) billing](#x-x-com-billing) at the bottom of this page.
 
 ### When credits are charged
 
-What decides the charge is whether Firecrawl returned a document, not whether the target site returned a successful HTTP status code.
+What decides the charge is whether Firecrawl returned a document and, if it did, the HTTP status code the target site answered with.
 
-- **Firecrawl returned a document: 1 credit per page**, plus any of the option costs above. This includes pages that come back with an error status such as 403 Forbidden or 404 Not Found. The target responded, Firecrawl captured that response, and you get it back as a document. Check the `metadata.statusCode` field in the response to spot these cases and stop retrying URLs that are consistently blocked.
+- **Firecrawl returned a document with any other status: 1 credit per page**, plus any of the option costs above. This includes pages that come back with an error status such as 404 Not Found or 500 Internal Server Error. The target responded, Firecrawl captured that response, and you get it back as a document.
+- **The page was blocked (401, 403 or 429): 0 credits.** A page that comes back with 401 Unauthorized, 403 Forbidden or 429 Too Many Requests is still returned to you as a document, but neither the base credit nor any option cost above is charged. A threat protection scan that ran still costs its scan fee, listed below.
 - **Firecrawl returned no document: 0 credits.** A scrape that fails outright, for example because the site never responded or every rendering attempt failed, is not charged.
+
+Check the `metadata.statusCode` field in the response to tell blocked pages from other errors before deciding whether to retry, and stop retrying URLs that are consistently blocked.
 
 A few cases still charge when no document comes back. They cover work that Firecrawl already performed on your behalf before the scrape ended.
 
@@ -65,7 +72,6 @@ A few cases still charge when no document comes back. They cover work that Firec
 |------|-----------------|
 | Threat protection scan | 2 credits per scanned URL, including a scrape that the scan itself blocked |
 | Prompt injection check | 5 credits, once the `checkPromptInjection` guard has run |
-| v1 scrape `agent` option | Usage-based, for the navigation the agent already did |
 | `lockdown` cache miss | 1 credit |
 | Monitor check | A page that errors during a check is charged the base 1 credit per page |
 | Interact and Browser sessions | Charged per browser minute of session time, with a one-minute minimum, whether or not the session got what you wanted |
@@ -91,13 +97,13 @@ We are actively working on improvements to make credit usage easier to understan
 
 ## Plans
 
-Subscription plans bill monthly or yearly. Paid self-serve plans can also use pay-as-you-go. Pay-as-you-go adds credits when your plan allotment runs out. See [Pay-as-you-go](#pay-as-you-go).
+Subscription plans bill monthly or yearly. On a paid plan, you can buy more credits at your plan's [top-up rate](#credits-in-a-batch). On the free plan, an account with a single team can buy credits through [pay-as-you-go](#pay-as-you-go) after it adds a card.
 
 ### Paid plans
 
 | Plan | Monthly Credits | Concurrent Browsers |
 |------|----------------|--------------------:|
-| **Hobby** | 5,000 | 5 |
+| **Hobby** | 15,000 | 5 |
 | **Standard** | 100,000 | 25 |
 | **Growth** | 500,000 | 50 |
 | **Scale** | 1,000,000 | 100 |
@@ -114,10 +120,24 @@ New accounts start on the free plan. It costs nothing and does not need a card. 
 
 - **1,000 credits per month.** The allotment resets at the start of each monthly cycle. Unused free credits do not roll over.
 - **2 concurrent browsers**, with the same 50,000 maximum queued jobs as the paid self-serve plans.
-- **Rate limits of 10 requests per minute** on `/scrape`, `/map` and `/search`, and **2 requests per minute** on `/crawl`, `/agent` and `/interact`. Batch scrape shares the scrape limit and extract shares the agent limit. See [Rate Limits](/rate-limits) for the full table.
-- **Every core product endpoint.** Scrape, crawl, map, search, extract, batch scrape, interact and monitor all work on the free plan. Some team administration and enterprise features are enabled per team rather than by plan, including threat protection, SIEM logging and zero data retention search. Credit costs are the same on every plan, so the [credit costs per endpoint](#credit-costs-per-endpoint) table above applies unchanged.
+- **Rate limits of 10 requests per minute** on `/scrape`, `/map` and `/search`, and **2 requests per minute** on `/crawl`, `/agent` and `/interact`. Batch scrape shares the scrape limit. See [Rate Limits](/rate-limits) for the full table.
+- **Every core product endpoint.** Scrape, crawl, map, search, agent, batch scrape, interact and monitor all work on the free plan. (The legacy `/extract` endpoint was deprecated and removed for free plans on December 10, 2026; see [Migrating from /extract](/migrating-from-extract).) Some team administration and enterprise features are enabled per team rather than by plan, including threat protection, SIEM logging and zero data retention search. Credit costs are the same on every plan, so the [credit costs per endpoint](#credit-costs-per-endpoint) table above applies unchanged.
 
-The free plan does not include pay-as-you-go, so requests return an HTTP 402 once the monthly allotment runs out. See [Running Out of Credits](#running-out-of-credits). It also does not include credit rollover, a Data Processing Agreement, or Slack support. Support is community support.
+Without a card on file, requests return an HTTP 402 once the monthly allotment runs out. If your account has a single team, add a card to buy more credits with [pay-as-you-go](#pay-as-you-go), and keep your 1,000 free credits each month. See [Running Out of Credits](#running-out-of-credits). The free plan does not include credit rollover, a Data Processing Agreement, or Slack support. Support is community support.
+
+Adding a card does not raise your free credits. On an account with a single team, the card is saved for pay-as-you-go, nothing is charged until you buy credits, and your allotment stays at 1,000 credits a month.
+
+### Smart Upgrade on the free plan {#smart-upgrade-on-the-free-plan}
+
+A free account that is not offered pay-as-you-go, such as one in an organization enabled for multiple teams, sees **Smart Upgrade** in its [billing settings](https://www.firecrawl.dev/app/settings?tab=billing) instead. Turning it on asks for a card and raises the free allotment from 1,000 to 1,500 credits a month. Adding the card does not charge it.
+
+When those 1,500 credits run out, Firecrawl starts the monthly Hobby plan and charges your card for it. It renews every month until you cancel. Turn Smart Upgrade off before the 1,500 credits run out to go back to 1,000 free credits a month and never be charged. Once the Hobby plan has started, it is a regular subscription: cancel it in your billing settings, as described under [Upgrading and Downgrading](#upgrading-and-downgrading).
+
+### One free team per account {#one-free-team-per-account}
+
+Each Firecrawl account can belong to one free team at a time. A free team is any team without an active paid subscription, including a team someone else invited you to. Every new team starts on the free plan, so you can create a team only when every team you belong to is on a paid plan. Until then, the dashboard shows **You have reached the maximum number of free teams**.
+
+Upgrading a different team does not lift the limit. If you have a paid team and a free team, the free team still counts, so upgrade the free team itself, then create the new one. Organizations enabled for multiple teams are not limited this way.
 
 Scrape, Search and Interact also work with no API key at all, through the keyless free tier, which is capped per IP address per day rather than by a credit allotment. See [Keyless (no API key)](/rate-limits#keyless-no-api-key).
 
@@ -125,45 +145,63 @@ Scrape, Search and Interact also work with no API key at all, through the keyles
 
 - **Monthly plans**: Credits reset on your monthly renewal date
 - **Yearly plans**: You are billed annually, but credits still reset each month on your virtual monthly renewal date
-- **Unused plan credits do not roll over by default**: your monthly allotment resets each month. **Annual Scale plans roll unused plan credits over 1 month**, and **annual Enterprise plans roll them over 2 months**.
+- **Unused plan credits do not roll over by default**: your monthly allotment resets each month. On **Scale** plans, unused plan credits expire two months after they are issued, and on **Enterprise** plans three months after they are issued, or as your agreement states.
 
 ### Concurrent browsers
 
 Concurrent browsers represent how many web pages Firecrawl can process for you simultaneously. Your plan determines this limit. If you exceed it, additional jobs wait in a queue until a slot opens. See [Rate Limits](/rate-limits) for full details on concurrency and API rate limits.
 
-<a id="auto-reload"></a>
-
 ## Pay-as-you-go {#pay-as-you-go}
 
-Pay-as-you-go keeps your requests running when your plan credits run out. It adds credits to your account automatically.
+Pay-as-you-go lets a free account with a single team and a card on file buy credits without a subscription. You pay only for the credits you buy.
 
-You buy credits in increments of 5 USD. When your credit balance reaches zero, we add one increment to your account and charge your card on file.
+| | Pay-as-you-go |
+|---|---|
+| **Price** | 2 USD per 1,000 credits, prepaid |
+| **Minimum purchase** | 5 USD (2,500 credits) |
+| **Monthly fee** | None |
+| **Free credits** | 1,000 per month, as on the free plan |
+| **Concurrent browsers** | 2, the same as the free plan |
+| **Rate limits** | The same as the free plan. See [Rate Limits](/rate-limits) |
+| **Auto top-up** | Optional |
 
-Pay-as-you-go needs a paid self-serve plan. You cannot use pay-as-you-go on the free plan.
+Credits are sold in 5 USD increments of 2,500 credits, with a minimum of one increment (5 USD) per purchase. Credit costs per endpoint are the same as on every plan.
 
-You can also buy credits yourself at any time. Use **Load more credits** in your [billing settings](https://www.firecrawl.dev/app/settings?tab=billing). Enter a multiple of 5 USD, and pay with your card on file. This works whether pay-as-you-go is on or off.
+To start, add a card and buy credits in your [billing settings](https://www.firecrawl.dev/app/settings?tab=billing). Turn on auto top-up to buy credits automatically when your balance runs out, so your requests keep running.
+
+Pay-as-you-go does not change a subscription. If you are on a paid plan, you stay on it unless you change it yourself.
+
+<a id="auto-reload"></a>
+
+## Top-ups on a paid plan {#top-ups}
+
+On a paid self-serve plan, you can buy more credits on top of your monthly allotment. Each plan has its own top-up rate, and every plan rate is lower than pay-as-you-go.
+
+- **Buy credits yourself** at any time. Use **Load more credits** in your [billing settings](https://www.firecrawl.dev/app/settings?tab=billing). Enter a multiple of 5 USD, and pay with your card on file.
+- **Turn on auto top-up** to add credits when your plan credits run out. When your credit balance reaches zero, we add one 5 USD increment to your account and charge your card on file. Set a **Monthly pay-as-you-go limit** to turn it on and cap it.
 
 ### Credits in an increment {#credits-in-a-batch}
 
-The credits in an increment depend on your plan. Pay-as-you-go and manual purchases use the same rate.
+The credits in a 5 USD increment depend on your plan. Auto top-ups and manual purchases use the same rate.
 
-| Plan | Credits per 5 USD |
-|----------|-------------------|
-| **Hobby** | 1,000 |
-| **Standard** | 2,000 |
-| **Growth** | 2,500 |
-| **Scale** | 5,000 |
+| Plan | Credits per 5 USD | Price per 1,000 credits |
+|----------|-------------------|-------------------------|
+| **Pay-as-you-go** | 2,500 | 2.00 USD |
+| **Hobby** | 3,000 | about 1.67 USD |
+| **Standard** | 3,500 | about 1.43 USD |
+| **Growth** | 4,000 | 1.25 USD |
+| **Scale** | 5,000 | 1.00 USD |
 
 ### Set the monthly pay-as-you-go limit {#set-the-monthly-auto-reload-limit}
 
-Set your **Monthly pay-as-you-go limit** in either of these two places:
+On a paid plan, set your **Monthly pay-as-you-go limit** in either of these two places:
 
 - In your [billing settings](https://www.firecrawl.dev/app/settings?tab=billing), on the **Billing** tab.
 - On the [pricing page](https://www.firecrawl.dev/pricing), when you pick a plan.
 
 ### How the limit caps your monthly spend
 
-Your limit is the most that pay-as-you-go can spend in one month. It rounds down to whole 5 USD increments.
+Your limit is the most that auto top-up can spend in one month. It rounds down to whole 5 USD increments.
 
 For example, a limit of 25 USD allows five increments each month. A limit of 22 USD allows four increments, because 22 USD rounds down to 20 USD.
 
@@ -194,23 +232,42 @@ A limit is a number of credits, not an amount of money. A limit of `1` means one
 
 ## Running Out of Credits
 
-What happens when your balance reaches zero depends on your plan and on your pay-as-you-go setting.
+What happens when your balance reaches zero depends on your plan and on your auto top-up setting.
 
-| Plan | Pay-as-you-go | At zero balance |
-|------|---------------|-----------------|
-| **Free** | Not available | Requests that consume credits return **HTTP 402 (Payment Required)** until the monthly reset. |
+| Plan | Auto top-up | At zero balance |
+|------|-------------|-----------------|
+| **Free** (no card) | Not available | Requests that consume credits return **HTTP 402 (Payment Required)** until the monthly reset. An account with a single team can add a card to use [pay-as-you-go](#pay-as-you-go). |
+| **Pay-as-you-go** | Off | Requests that consume credits return **HTTP 402** until you buy more credits or your free monthly credits reset. Your card is not charged. |
+| **Pay-as-you-go** | On | Firecrawl charges your card and adds credits at 2 USD per 1,000 credits. Your requests continue. |
 | **Hobby, Standard, Growth, Scale** | Off (limit set to `0`) | Requests that consume credits return **HTTP 402**. Your card is not charged. |
-| **Hobby, Standard, Growth, Scale** | On | Firecrawl charges your card for one 5 USD increment and adds its credits. Your requests continue. This repeats each time the balance reaches zero, until your **monthly pay-as-you-go limit** is reached. Leave the limit blank for no cap. |
+| **Hobby, Standard, Growth, Scale** | On | Firecrawl charges your card for one 5 USD increment and adds its credits at your plan's rate. Your requests continue. This repeats each time the balance reaches zero, until your **monthly pay-as-you-go limit** is reached. Leave the limit blank for no cap. |
 
-While pay-as-you-go is on, requests are not cut off at exactly zero. Your plan carries an overage allowance so that a burst of requests keeps running while a top-up settles: **1,500 credits on Hobby, 30,000 on Standard, 150,000 on Growth, and 600,000 on Scale**. Once the monthly limit is reached and the allowance is used, requests return **HTTP 402** until the next billing cycle. The allowance is headroom, not extra credits you keep.
+On a paid plan with auto top-up on, requests are not cut off at exactly zero. Your plan carries an overage allowance so that a burst of requests keeps running while a top-up settles: **100 credits on Hobby, 500 on Standard, 1,000 on Growth, and 2,500 on Scale**. Once the monthly limit is reached and the allowance is used, requests return **HTTP 402** until the next billing cycle. The allowance is headroom, not extra credits you keep.
 
 Manually purchased credits (**Load more credits**) are spent before any of this applies and do not count toward the monthly pay-as-you-go limit.
 
 To resume usage after a hard stop, you can:
 
-1. Set a **Monthly pay-as-you-go limit** to buy credits automatically. See [Pay-as-you-go](#pay-as-you-go).
+1. Buy credits, or turn on auto top-up. See [Pay-as-you-go](#pay-as-you-go) and [Top-ups on a paid plan](#top-ups).
 2. Upgrade to a higher plan manually
 3. Wait for your credits to reset at the next billing cycle
+
+## Referral credits {#referral-credits}
+
+When someone signs up with your referral link, you both get bonus credits, but only after they pay their first invoice on a paid subscription plan. Signing up alone, staying on the free plan, pay-as-you-go purchases, credit packs and other one-off purchases do not count. Until that invoice is paid, the referral shows as **Signed up, waiting on first payment**.
+
+| Referred person's first paid invoice | Credits for you | Credits for them |
+|--------------------------------------|-----------------|------------------|
+| 50 USD or more (such as Standard, Growth, and annual plans) | 20,000 | 20,000 |
+| Under 50 USD (such as monthly Hobby) | 5,000 | 5,000 |
+
+- **Timing.** After the invoice is paid, the referral settles for up to 24 hours, then the credits are added to both accounts. The referred person must still be on a paid plan at that point.
+- **Who counts.** Only new accounts created through your link count. An account or organization that already paid for a subscription before the referral does not qualify, and each referred account earns one reward.
+- **Not eligible.** Self-referrals, including another account you or your organization control and anyone in your own organization, banned accounts, and signups through a Firecrawl affiliate partner link. If a referral is not eligible, neither account gets credits.
+- **Refunds.** If the qualifying payment is refunded in full or in part, disputed or charged back, the referral no longer qualifies, and both accounts lose any unused credits from it.
+- **Expiry.** Referral credits expire 12 months after they are added.
+
+Find your referral link and each referral's status in your [billing settings](https://www.firecrawl.dev/app/settings?tab=billing&view=referrals). The full rules are in the [Referral Program Terms](https://www.firecrawl.dev/referral-terms).
 
 ## Coupons
 
@@ -223,13 +280,22 @@ Firecrawl supports two types of coupons:
 
 <AccordionGroup>
   <Accordion title="Do unused credits roll over to the next month?">
-    **Plan credits** do not roll over by default: your monthly allotment resets each month. **Annual Scale plans roll unused plan credits over 1 month**, and **annual Enterprise plans roll them over 2 months**.
+    **Plan credits** do not roll over by default: your monthly allotment resets each month. On **Scale** plans, unused plan credits expire two months after they are issued, and on **Enterprise** plans three months after they are issued, or as your agreement states.
+  </Accordion>
+  <Accordion title="Should I use pay-as-you-go or a plan?">
+    Pay-as-you-go suits low or irregular usage: there is no monthly fee and you pay 2 USD per 1,000 credits. Plans include a monthly credit allotment at a lower price per credit and cheaper top-ups. Plans also raise your limits: Hobby includes 15,000 credits a month and 5 concurrent browsers, compared with 2 on pay-as-you-go, and Standard and up go higher. See the [pricing page](https://www.firecrawl.dev/pricing).
+  </Accordion>
+  <Accordion title="Will my subscription move to pay-as-you-go?">
+    No. Firecrawl never moves a subscription to pay-as-you-go automatically. Your plan stays as it is unless you change it.
   </Accordion>
   <Accordion title="Do pay-as-you-go credits expire?">
+    No. Credits you buy without a plan stay on your account until you use them.
+  </Accordion>
+  <Accordion title="Do credits I buy on a plan expire?">
     Credits you buy stay on your account until you use them. They expire if you cancel your subscription, so use them before you leave. The expiry lands at the end of your current billing period, and a renewal does not touch them.
   </Accordion>
   <Accordion title="How does the monthly pay-as-you-go limit work?">
-    Your limit caps what pay-as-you-go spends each month. It rounds down to whole 5 USD increments. A limit of 25 USD allows five increments each month. Leave your limit blank, and pay-as-you-go has no monthly limit. Set your limit to `0`, and pay-as-you-go turns off.
+    On a paid plan, your limit caps what auto top-up spends each month. It rounds down to whole 5 USD increments. A limit of 25 USD allows five increments each month. Leave your limit blank, and auto top-up has no monthly limit. Set your limit to `0`, and auto top-up turns off.
   </Accordion>
   <Accordion title="How do I know how many credits I have left?">
     Check the dashboard at [firecrawl.dev/app](https://www.firecrawl.dev/app), or call the [Credit Usage API endpoint](/api-reference/endpoint/credit-usage) programmatically.
@@ -271,20 +337,20 @@ Teams with no saved enrichment configuration use the default provider order auto
 
 | Provider | Capability | Person profile (`linkedin.com/in/…`) | Company page (`linkedin.com/company/…`) |
 |----------|------------|--------------------------------------|------------------------------------------|
-| Data Legion (base) | `people/enrich-base-no-contact`, `companies/enrich-base` | 5 credits | 10 credits |
-| Data Legion (premium) | `people/enrich-premium-no-contact`, `companies/enrich-premium` | 40 credits | 40 credits |
-| FullEnrich | `people/lookup`, `companies/lookup` | 10 credits | 10 credits |
-| Apollo | `people/match`, `companies/enrich` | 11 credits | 11 credits |
+| Data Legion (base) | `people/enrich-base-no-contact`, `companies/enrich-base` | {providerCost["datalegion/people/enrich-base-no-contact"]} | {providerCost["datalegion/companies/enrich-base"]} |
+| Data Legion (premium) | `people/enrich-premium-no-contact`, `companies/enrich-premium` | {providerCost["datalegion/people/enrich-premium-no-contact"]} | {providerCost["datalegion/companies/enrich-premium"]} |
+| FullEnrich | `people/lookup`, `companies/lookup` | {providerCost["fullenrich/people/lookup"]} | {providerCost["fullenrich/companies/lookup"]} |
+| Apollo | `people/match`, `companies/enrich` | {providerCost["apollo/people/match"]} | {providerCost["apollo/companies/enrich"]} |
 
 ### Other provider-routed social URLs
 
 | Site / URL pattern | Typical cost | Notes |
 |--------------------|--------------|-------|
-| LinkedIn posts & Pulse articles (`linkedin.com/posts/…`, `/feed/update/…`, `/pulse/…`) | 2 credits | Up to 4 credits when served by fallback provider |
-| Instagram profiles (`instagram.com/<handle>`) | 8 credits | Up to 50 credits if the primary provider misses and fallback serves the profile |
-| Instagram posts & reels (`instagram.com/p/…`, `/reel/…`) | 10 credits | Caption, author, and engagement metadata |
-| TikTok videos (`tiktok.com/@<handle>/video/<id>`) | 10–30 credits | 10 credits for video metadata, plus 20 credits when a speech transcript is returned |
-| X / Twitter posts & profiles (`x.com`, `twitter.com`) | 5 credits | See [X (x.com) billing](#x-xcom-billing) below |
+| LinkedIn posts & Pulse articles (`linkedin.com/posts/…`, `/feed/update/…`, `/pulse/…`) | {providerCost["scrapecreators/linkedin/post"]} | {providerCost["harvestapi/linkedin/post"]} when the fallback provider serves the post |
+| Instagram profiles (`instagram.com/<handle>`) | {providerCost["influencers-club/creators/enrich-raw"]} | {providerCost["oriane/instagram/profile-lookup#projection=default"]} if the primary provider misses and the fallback serves the profile |
+| Instagram posts & reels (`instagram.com/p/…`, `/reel/…`) | {providerCost["influencers-club/content/details"]} | Caption, author, and engagement metadata |
+| TikTok videos (`tiktok.com/@<handle>/video/<id>`) | {providerCredits["influencers-club/content/details"]}–{providerCredits["influencers-club/content/details"] + providerCredits["influencers-club/content/details#max"]} credits | {providerCost["influencers-club/content/details"]} for video metadata, plus {providerCost["influencers-club/content/details#max"]} when a speech transcript is returned |
+| X / Twitter posts & profiles (`x.com`, `twitter.com`) | {providerCost["x-com/posts/lookup"]} | See [X (x.com) billing](#x-x-com-billing) below |
 
 - Providers run in order, and the first one that returns a record ends the run. The request costs the sum of what each step charged, shown in `metadata.provider.creditsCost` and broken down in `metadata.provider.steps`.
 - Providers with no record for the URL normally charge nothing, so a request usually costs the price of the provider that matched. When no provider has a record, the request fails with `THIRD_PARTY_DATA_NOT_FOUND` and costs nothing.
@@ -302,9 +368,9 @@ Requests to public `x.com`, `twitter.com`, and `mobile.twitter.com` post and pro
 
 | Request type | Credit Cost | Description |
 |--------------|------------|-------------|
-| **X post or profile lookup** | 5 credits / request | Replaces the 1-credit scrape base for supported `x.com` / `twitter.com` post and profile URLs |
+| **X post or profile lookup** | {providerCost["x-com/posts/lookup"]} / request | Replaces the 1-credit scrape base for supported `x.com` / `twitter.com` post and profile URLs |
 
-Format surcharges still apply on top of the 5-credit provider cost (for example, adding `json` extraction totals **9 credits**).
+Format surcharges still apply on top of the provider cost of {providerCost["x-com/posts/lookup"]} (for example, adding `json` extraction totals **{providerCredits["x-com/posts/lookup"] + 4} credits**).
 
 <Note>
 **Capabilities differ from standard scraping.** Public X lookups return structured, citation-backed post or profile data rather than raw HTML. For raw high-volume stream access, use the [official X Enterprise API](https://developer.x.com/).

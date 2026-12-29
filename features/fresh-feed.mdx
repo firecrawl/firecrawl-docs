@@ -1,24 +1,25 @@
 ---
 title: "Fresh Feed API (Beta)"
-description: "Pull web pages soon after their sources publish or update them, with each page's raw HTML and metadata."
+description: "Receive newly published and updated web pages with metadata, optional raw HTML, structured product fields, and push webhooks."
 og:title: "Fresh Feed API (Beta) | Firecrawl"
-og:description: "A cursor-based feed of newly published and updated web pages, with their HTML."
+og:description: "Receive newly published and updated web pages through cursor-based polling or push webhooks, with metadata, optional raw HTML, and structured product fields."
 hidden: true
 noindex: true
 ---
 
 <Warning>
-The Fresh Feed API is in private beta and is enabled per team. A request from a team without access to the requested feed or vertical gets a `403`. Parameters, fields, and limits may change during the beta.
+The Fresh Feed API is an enterprise private-beta API enabled per organization with per-organization feed grants. Authenticate every request with `Authorization: Bearer fc-YOUR_API_KEY`. A request for a feed or vertical that is not granted to your organization returns `403`. Parameters, fields, and limits may change during the beta.
 </Warning>
 
-The Fresh Feed API delivers web pages soon after their sources publish or update them. Each record carries the page's URL, its raw HTML, and what the page states about itself: title, description, author, language, and publish and update times. Records form one ordered log. You keep a cursor, ask for the records after it, and get each record once, in order.
+The Fresh Feed API delivers web pages soon after their sources publish or update them. Each record includes the page URL, metadata such as title, description, author, language, and publish and update times, optional raw HTML, and optional structured fields on custom feeds. Records form an ordered log. You can poll with a cursor or receive batches through push webhooks.
 
-The API supports multiple feeds and dedicated vertical endpoints under `/v2/fresh-vertical-feed`:
+The API serves standard feeds, dedicated vertical endpoints, and custom organization feeds under `/v2/fresh-vertical-feed`:
 
-- **Local** (`/local/latest`): covers regional sources (such as Australia, Canada, Ireland, New Zealand, and the United Kingdom across `restaurants`, `food_venues`, `hotels_lodging`, `attractions`, `tours_events`, and `local_services`), or the feed configured for your team.
-- **Curated** (`/curated/latest`): a curated multi-vertical feed, when enabled for your team.
-- **Global** (`/global/latest`): the global index feed, when enabled for your team.
-- **Dedicated vertical endpoints** (`/{vertical}/latest`): endpoints scoped to a single vertical (`newsroom-blogs`, `tech-support`, `gov-hqi`, plus underscore aliases `newsroom_blogs`, `tech_support`, `gov_hqi`), when multi-vertical or global access is enabled for your team.
+- **Local** (`/local/latest`). Covers regional sources (such as Australia, Canada, Ireland, New Zealand, and the United Kingdom across `restaurants`, `food_venues`, `hotels_lodging`, `attractions`, `tours_events`, and `local_services`), or the feed configured for your organization.
+- **Curated** (`/curated/latest`). Serves the curated multi-vertical feed when granted to your organization.
+- **Global** (`/global/latest`). Serves the global index feed when granted to your organization.
+- **Dedicated vertical endpoints** (`/{vertical}/latest`). Scopes results to a single vertical (`newsroom-blogs`, `tech-support`, or `gov-hqi`, plus underscore aliases `newsroom_blogs`, `tech_support`, and `gov_hqi`) when curated or global access is enabled for your organization.
+- **Custom feeds** (`/{slug}/latest`). Organization-specific feeds granted per organization. Each custom feed uses a lowercase slug of `1` to `63` characters matching `[a-z0-9_-]` and starting with `[a-z0-9]`. Custom feeds maintain an isolated monotonic cursor sequence, can attach structured enrichment under `extra`, and support push webhooks.
 
 ## Endpoints
 
@@ -27,23 +28,33 @@ GET https://api.firecrawl.dev/v2/fresh-vertical-feed/local/latest
 GET https://api.firecrawl.dev/v2/fresh-vertical-feed/curated/latest
 GET https://api.firecrawl.dev/v2/fresh-vertical-feed/global/latest
 GET https://api.firecrawl.dev/v2/fresh-vertical-feed/{vertical}/latest
+GET https://api.firecrawl.dev/v2/fresh-vertical-feed/{slug}/latest
+GET https://api.firecrawl.dev/v2/fresh-vertical-feed/curated/splits
+GET https://api.firecrawl.dev/v2/fresh-vertical-feed/global/splits
+GET https://api.firecrawl.dev/v2/fresh-vertical-feed/{vertical}/splits
+GET https://api.firecrawl.dev/v2/fresh-vertical-feed/{slug}/splits
 Authorization: Bearer fc-YOUR_API_KEY
 ```
 
 | Endpoint | Scope | Access |
 | --- | --- | --- |
-| `/v2/fresh-vertical-feed/local/latest` | Local feed, or the feed configured for your team. | Enabled for teams with Fresh Feed access. |
-| `/v2/fresh-vertical-feed/curated/latest` | Curated multi-vertical feed. | Enabled for teams with curated or global feed access (`403` otherwise). |
-| `/v2/fresh-vertical-feed/global/latest` | Global index feed. | Enabled for teams with global feed access (`403` otherwise). |
-| `/v2/fresh-vertical-feed/{vertical}/latest` | Scoped to one vertical: `newsroom-blogs`, `tech-support`, or `gov-hqi` (underscore aliases `newsroom_blogs`, `tech_support`, and `gov_hqi` are also accepted). | Enabled for teams with curated or global feed access (`403` otherwise; unknown verticals return `404`). |
+| `/v2/fresh-vertical-feed/local/latest` | Local feed, or the feed configured for your organization. | Enabled for organizations with Fresh Feed access. |
+| `/v2/fresh-vertical-feed/curated/latest` | Curated multi-vertical feed. | Enabled for organizations with curated or global feed access (`403` otherwise). |
+| `/v2/fresh-vertical-feed/global/latest` | Global index feed. | Enabled for organizations with global feed access (`403` otherwise). |
+| `/v2/fresh-vertical-feed/{vertical}/latest` | Scoped to one vertical: `newsroom-blogs`, `tech-support`, or `gov-hqi` (underscore aliases `newsroom_blogs`, `tech_support`, and `gov_hqi` are also accepted). | Enabled for organizations with curated or global feed access (`403` otherwise, including unknown verticals). |
+| `/v2/fresh-vertical-feed/{slug}/latest` | Custom feed scoped to your organization's configured sources, filters, and enrichments. | Enabled per organization for each granted feed slug (`403` if not granted or unknown, `404` if disabled or unavailable upstream). |
 
-Calling a dedicated vertical endpoint scopes results to that vertical's `subcategory`. Passing a conflicting or repeated `subcategory` query parameter returns `400`. If your team's access is scoped to specific verticals or filters, requesting a vertical outside your scope returns `403`, and sending a conflicting query filter returns `400`.
+The `curated`, `global`, dedicated vertical, and custom feed `/latest` routes each have a matching `/splits` route under the same path and access rules. `GET .../splits` costs no credits and returns disjoint, contiguous `{ "after", "through" }` cursor ranges so parallel workers can catch up over `/latest`.
 
-Only `GET` is supported; `HEAD` on a valid feed or vertical endpoint returns `405` with `Allow: GET`. The SDKs don't wrap these endpoints yet, so the examples on this page call them over HTTP.
+Authenticate every request with `Authorization: Bearer fc-YOUR_API_KEY`. Scoped API keys require the `search:write` scope (or `endpoints:write`). Legacy unscoped API keys work by default.
+
+Calling a dedicated vertical endpoint scopes results to that vertical's `subcategory`. Passing a conflicting or repeated `subcategory` query parameter returns `400`. If your organization's access is scoped to specific verticals or filters, requesting a vertical outside your scope returns `403`, and sending a conflicting query filter returns `400`.
+
+Only `GET` is supported. `GET` on an unknown or unauthorized feed slug or vertical returns `403`. The API returns `404` when an authorized custom feed is disabled or unavailable upstream. `HEAD` on a `/latest` or `/splits` path returns `405` with `Allow: GET` and an empty body. Other HTTP methods on a `/latest` or `/splits` path return `405` with `code: "METHOD_NOT_ALLOWED"`. The SDKs do not wrap these endpoints yet, so the examples on this page call them over HTTP.
 
 ## Try it
 
-The five newest records from the local feed, without their HTML:
+The five newest records from the local feed, without raw HTML:
 
 ```bash
 curl -s --compressed "https://api.firecrawl.dev/v2/fresh-vertical-feed/local/latest?limit=5&content=false" \
@@ -71,18 +82,25 @@ curl -s --compressed "https://api.firecrawl.dev/v2/fresh-vertical-feed/curated/l
   -H "Authorization: Bearer $FIRECRAWL_API_KEY"
 ```
 
+Records from a custom feed with metadata and structured `extra` fields only (`content=false`):
+
+```bash
+curl -s --compressed "https://api.firecrawl.dev/v2/fresh-vertical-feed/retail-catalog/latest?after=0&since=1h&limit=100&content=false" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY"
+```
+
 ## Stay in sync
 
-Read any feed or vertical endpoint with the `after` cursor:
+Read any feed, dedicated vertical, or custom feed endpoint with the `after` cursor:
 
 1. Send `after=0` with a `since` value, such as `since=15m`, `since=30m`, or `since=1h`, to start from that point instead of the beginning of the feed.
 2. Save the records in the order they arrive, which is oldest first.
 3. Send the response's `next_after` as `after` on your next request.
-4. While `more` is `true`, request again right away to drain the backlog. When `more` is `false`, wait before the next poll — 1 minute for near-real-time consumers, or 15–60 minutes for scheduled batch polling.
+4. While `more` is `true`, request again right away to drain the backlog without capping the number of pages per run. Stopping early while `more` is `true` lets backlog build up during traffic spikes. When `more` is `false`, wait 1 minute before the next poll for near-real-time consumers, or 15 to 60 minutes for scheduled batch polling.
 
-Records are written in cursor order, so no record can appear behind a cursor you've already passed. Save the cursor only after you've saved the records it covers, and a retry with the same cursor is always safe. Cursor values aren't consecutive, so treat them as opaque numbers, and track cursors separately for each endpoint or filter combination you poll.
+Records are written in cursor order, so no record can appear behind a cursor you have already passed. Save the cursor only after you save the records it covers. A retry with the same cursor is always safe. Custom feeds maintain an isolated monotonic cursor sequence decoupled from other feeds and emit each record's cursor position in `seq`. Cursor values are still non-consecutive across all feeds, so treat them as opaque integers and track cursors separately for each endpoint or filter combination you poll.
 
-While your cursor is still `0`, keep sending `since`. An answer with no records leaves `next_after` at `0`, and `after=0` on its own starts from the beginning of the feed. To backfill the whole feed, do exactly that: start at `after=0` without `since`.
+While your cursor is still `0`, keep sending `since`. A response with no records leaves `next_after` at `0`, and `after=0` without `since` starts from the beginning of the feed. To backfill the entire feed, start at `after=0` without `since`.
 
 <CodeGroup>
 
@@ -92,7 +110,7 @@ import time
 
 import requests
 
-# Swap in /curated/latest, /global/latest, or /{vertical}/latest as needed
+# Swap in /curated/latest, /global/latest, /{vertical}/latest, or /{slug}/latest as needed
 FEED_URL = "https://api.firecrawl.dev/v2/fresh-vertical-feed/local/latest"
 HEADERS = {
     "Authorization": f"Bearer {os.environ['FIRECRAWL_API_KEY']}",
@@ -120,11 +138,11 @@ while True:
         save(record)
     cursor = page["next_after"]  # advance only after the records are saved
     if not page["more"]:
-        time.sleep(60)  # or 900–3600 seconds for 15–60 minute batch polling
+        time.sleep(60)  # or 900 to 3600 seconds for 15 to 60 minute batch polling
 ```
 
-```js Node
-// Swap in /curated/latest, /global/latest, or /{vertical}/latest as needed
+```js Node.js
+// Swap in /curated/latest, /global/latest, /{vertical}/latest, or /{slug}/latest as needed
 const FEED_URL = "https://api.firecrawl.dev/v2/fresh-vertical-feed/local/latest";
 const headers = {
   Authorization: `Bearer ${process.env.FIRECRAWL_API_KEY}`,
@@ -150,44 +168,285 @@ while (true) {
   const page = await response.json();
   for (const record of page.events) save(record);
   cursor = page.next_after; // advance only after the records are saved
-  if (!page.more) await sleep(60_000); // or 900_000–3_600_000 ms for 15–60 minute batch polling
+  if (!page.more) await sleep(60_000); // or 900_000 to 3_600_000 ms for 15 to 60 minute batch polling
 }
 ```
 
 </CodeGroup>
 
+### High-throughput polling
+
+For high-volume feeds, combine larger pages, `gzip` compression, continuous draining, and server-issued parallel catch-up:
+
+- **Use `limit=500` and `Accept-Encoding: gzip`.** Request `limit=500` on `curated`, dedicated vertical endpoints, and custom feeds (or on any feed with `content=false`), and send `Accept-Encoding: gzip` for the fastest compressed transfer on `content=true` responses.
+- **Drain while `more` is `true`.** Keep requesting immediately until `more` is `false` rather than capping each polling run to a fixed number of pages.
+- **Parallelize catch-up with `/splits` and `through`.** When a single sequential cursor cannot drain a backlog fast enough, request server-issued ranges from `/splits` and drain each bounded range concurrently with `after` and `through`.
+
+```bash
+curl -s --compressed -H "Accept-Encoding: gzip" \
+  "https://api.firecrawl.dev/v2/fresh-vertical-feed/curated/latest?after=0&since=1h&limit=500" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY"
+```
+
+### Parallel catch-up
+
+Instead of computing cursor boundaries on the client, call `GET .../splits` to partition `(after, head]` into disjoint, contiguous `{ "after", "through" }` ranges and drain each range with `GET .../latest?after=...&through=...`.
+
+- **Zero credits.** `/splits` runs no credit pre-check and costs no credits. It still enforces API key authentication, feed grants, account status, and your organization's per-minute request rate limit.
+- **Server-capped ranges.** `parts` defaults to `8` and accepts `1` to `4294967295`. The server returns at most `64` ranges on `curated`, `global`, and dedicated verticals, and can return fewer on custom feeds. It never returns more than `head - after` ranges. Always iterate over the returned `ranges` array instead of assuming `parts` ranges.
+- **Stateless plan.** `/splits` validates `since` (ISO 8601 timestamp only, because relative ages such as `1h` return `400` with `code: "invalid_query"`), `stream`, `agents`, `country`, `subcategory`, `host`, `domain`, and `region`. It returns a cursor partition without creating a server session or narrowing `head`. Send the exact same endpoint path, filters, `agents`, `stream`, and ISO 8601 `since` on every worker `/latest` call.
+- **Bounded ranges and switching back to single polling.** See `through` and `parts` in [Query parameters](#query-parameters) for exact syntax and bounds. On the terminal page of a bounded range (`more: false`), `next_after` advances to `through` even when the tail of the range is empty or filtered. If a subsequent `after` request without `through` finds no records past the cursor, the API compares `after` with the feed's head. An `after` above the head returns `400` with `code: "after_above_head"` and the current `head_seq`. A `head` from `/splits` is always a valid `after` cursor.
+
+Request splits for a cursor on `curated`:
+
+```bash
+curl -s --compressed \
+  "https://api.firecrawl.dev/v2/fresh-vertical-feed/curated/splits?after=1000&parts=4" \
+  -H "Authorization: Bearer $FIRECRAWL_API_KEY"
+```
+
+Example `200` response from `/splits`:
+
+```json
+{
+  "feed": "curated",
+  "after": 1000,
+  "head": 1010,
+  "ranges": [
+    { "after": 1000, "through": 1002 },
+    { "after": 1002, "through": 1004 },
+    { "after": 1004, "through": 1007 },
+    { "after": 1007, "through": 1010 }
+  ]
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `feed` | string | The underlying feed name (`curated` or `global`) or the custom feed slug. On a dedicated vertical path such as `/newsroom-blogs/splits`, `feed` names the underlying feed, not the vertical. |
+| `after` | integer | The starting cursor passed in the request. |
+| `head` | integer | The feed's head cursor position captured for this plan. Save this value as your top-level cursor only after all ranges finish. `/splits` names this field `head`, while `/latest` and error bodies name it `head_seq`. |
+| `ranges` | array | Contiguous, disjoint `{ "after", "through" }` intervals covering `(after, head]`. Empty (`[]`) when `after == head`. |
+
+`/splits` does not emit the `X-Fresh-Feed-Records` header.
+
+To catch up in parallel:
+
+1. Call `GET .../splits?after=<cursor>&parts=<N>` with any filters and an ISO 8601 `since` timestamp (if needed). Persist `head`, `ranges`, and each range's current `worker_cursor` before starting workers so a crash resumes from the last completed page instead of planning a new wave or replaying already-billed pages. If `ranges` is empty, you are caught up at `head`.
+2. Start a bounded pool of workers over the returned `ranges` array. A worker pool caps in-flight concurrency, not requests per minute, so share a request-rate limiter across workers (in addition to handling `429` `Retry-After`) to stay within your organization's per-minute limit when pages return fast.
+3. In each worker, call `GET .../latest?after=<worker_cursor>&through=<range.through>&limit=500` with `Accept-Encoding: gzip` and the exact same endpoint path, `stream`, filters, `agents`, and ISO 8601 `since`. Keep `through` fixed. Save the returned records, persist `next_after` as that range's `worker_cursor`, and keep polling until `more` is `false`. An empty `events` array with `more: true` is not done.
+4. On `429`, `502`, `503`, or `504`, wait `Retry-After` seconds (or back off), cap retry attempts, lower worker concurrency if you hit `429`, and retry the same `(worker_cursor, through)` request. On `400` with `code: "through_above_head"` or `code: "after_above_head"`, do not retry blindly or rewind automatically. Inspect the returned `head_seq` and confirm your persisted cursor matches the feed before re-planning.
+5. Commit `head` as your top-level cursor only after every range finishes with `more: false`. Do not commit a worker's live `head_seq`, because new records can arrive above `head` while the wave drains and saving the higher value would skip them.
+
+<CodeGroup>
+
+```python Python
+import concurrent.futures
+import os
+import time
+
+import requests
+
+BASE_URL = "https://api.firecrawl.dev/v2/fresh-vertical-feed/curated"
+HEADERS = {
+    "Authorization": f"Bearer {os.environ['FIRECRAWL_API_KEY']}",
+    "Accept-Encoding": "gzip",
+}
+SHARED_FILTERS = {}  # for example {"since": "2026-11-14T00:00:00Z", "domain": "example.com"}
+WORKERS = 4
+MAX_ATTEMPTS = 5
+
+
+def save(record):
+    print(record["id"], record["url"])  # replace with your own storage
+
+
+def parse_retry_after(value, default=5):
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def get_with_retry(url, params):
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        response = requests.get(url, headers=HEADERS, params=params, timeout=60)
+        if response.status_code in (429, 502, 503, 504):
+            if attempt == MAX_ATTEMPTS:
+                response.raise_for_status()
+            delay = parse_retry_after(response.headers.get("Retry-After"), default=5 * attempt)
+            time.sleep(delay)
+            continue
+        if response.status_code == 400:
+            body = response.json()
+            code = body.get("code")
+            if code in ("after_above_head", "through_above_head"):
+                raise RuntimeError(f"{code}: head_seq={body.get('head_seq')}")
+            raise RuntimeError(f"400 ({code}): {body.get('error')}")
+        response.raise_for_status()
+        return response.json()
+
+
+def drain_range(range_item):
+    worker_cursor = range_item["after"]
+    through = range_item["through"]
+    while True:
+        params = {
+            **SHARED_FILTERS,
+            "after": worker_cursor,
+            "through": through,
+            "limit": 500,
+        }
+        page = get_with_retry(f"{BASE_URL}/latest", params)
+        for record in page["events"]:
+            save(record)
+        worker_cursor = page["next_after"]  # persist per-range cursor after saving records
+        if not page["more"]:
+            return worker_cursor
+
+
+cursor = 1000  # load your persisted top-level cursor
+plan = get_with_retry(
+    f"{BASE_URL}/splits",
+    {**SHARED_FILTERS, "after": cursor, "parts": 4},
+)
+# Persist plan["head"] and plan["ranges"] before starting workers.
+if plan["ranges"]:
+    worker_count = min(WORKERS, len(plan["ranges"]))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+        futures = [pool.submit(drain_range, item) for item in plan["ranges"]]
+        for future in futures:
+            future.result()
+cursor = plan["head"]  # commit only after every range returns more=False
+```
+
+```js Node.js
+const BASE_URL = "https://api.firecrawl.dev/v2/fresh-vertical-feed/curated";
+const headers = {
+  Authorization: `Bearer ${process.env.FIRECRAWL_API_KEY}`,
+  "Accept-Encoding": "gzip",
+};
+const sharedFilters = {}; // for example { since: "2026-11-14T00:00:00Z", domain: "example.com" }
+const WORKERS = 4;
+const MAX_ATTEMPTS = 5;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function save(record) {
+  console.log(record.id, record.url); // replace with your own storage
+}
+
+function parseRetryAfter(value, fallbackSeconds) {
+  const parsed = Number.parseInt(value ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackSeconds;
+}
+
+async function getWithRetry(url, query) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    const params = new URLSearchParams(query);
+    const response = await fetch(`${url}?${params}`, { headers });
+    if ([429, 502, 503, 504].includes(response.status)) {
+      if (attempt === MAX_ATTEMPTS) {
+        throw new Error(`${response.status}: ${await response.text()}`);
+      }
+      const delay = parseRetryAfter(response.headers.get("retry-after"), 5 * attempt);
+      await sleep(delay * 1000);
+      continue;
+    }
+    if (response.status === 400) {
+      const body = await response.json();
+      if (body.code === "after_above_head" || body.code === "through_above_head") {
+        throw new Error(`${body.code}: head_seq=${body.head_seq}`);
+      }
+      throw new Error(`400 (${body.code}): ${body.error}`);
+    }
+    if (!response.ok) throw new Error(`${response.status}: ${await response.text()}`);
+    return response.json();
+  }
+}
+
+async function drainRange(range) {
+  let workerCursor = range.after;
+  while (true) {
+    const page = await getWithRetry(`${BASE_URL}/latest`, {
+      ...sharedFilters,
+      after: String(workerCursor),
+      through: String(range.through),
+      limit: "500",
+    });
+    for (const record of page.events) save(record);
+    workerCursor = page.next_after; // persist per-range cursor after saving records
+    if (!page.more) return workerCursor;
+  }
+}
+
+let cursor = 1000; // load your persisted top-level cursor
+const plan = await getWithRetry(`${BASE_URL}/splits`, {
+  ...sharedFilters,
+  after: String(cursor),
+  parts: "4",
+});
+// Persist plan.head and plan.ranges before starting workers.
+if (plan.ranges.length > 0) {
+  let nextIndex = 0;
+  const workerCount = Math.min(WORKERS, plan.ranges.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < plan.ranges.length) {
+        const range = plan.ranges[nextIndex];
+        nextIndex += 1;
+        await drainRange(range);
+      }
+    }),
+  );
+}
+cursor = plan.head; // commit only after every range returns more=false
+```
+
+</CodeGroup>
+
+## API contract guarantees
+
+Build your consumer around these four guarantees:
+
+1. **Fixed sequence bounds, live eligibility.** A bounded range `(after, through]` with `through <= head_seq` never gains new records after `head_seq` is issued, because writers assign new positions strictly above `head_seq`. Each page read applies current eligibility rules. Content takedowns, domain blocks, source removals, retention pruning, or `robots.txt` updates (with `agents`) can remove records while a wave drains. A bounded range is not an immutable snapshot and does not emit deletion or retraction events.
+2. **`id` is record identity, and `seq` is stream position.** Deduplicate records by `id` (unique per crawled page version) and track pagination with cursor positions (`seq`, `next_after`, `through`). If a hidden record is later made visible again, it keeps its original `id` and receives a new, higher stream position above the current head rather than appearing behind an already-passed cursor. A new crawl update of the same `url` gets a new `id` and a new stream position.
+3. **64-bit integer positions.** Cursor positions (`after`, `through`, `before`, `next_after`, `next_before`, `head_seq`, `head`, and `seq`) are non-negative 64-bit integers (`0` to `9223372036854775807`) serialized as JSON numbers. Store them as 64-bit integers. Current positions are far below `2^53 - 1` (`9007199254740991`), so JavaScript numbers hold them without rounding.
+4. **Records older than 7 days can be removed, with no expiry error.** On `curated`, its dedicated verticals, and custom feeds, records older than `7` days can be removed. Neither `/latest` nor `/splits` returns an error when `after` points at removed records. `/latest` resumes from the oldest remaining eligible record. `/splits` still splits `(after, head]` by number, so early ranges can return empty `200` pages with `next_after: through` and `more: false`. Poll often enough that your cursor stays within 7 days.
+
 ## Query parameters
 
-Every parameter is optional. A request with an unknown parameter, a parameter sent twice, or a value that conflicts with the endpoint or your team's feed scope gets a `400` that names the problem.
+Every parameter on `/latest` is optional. On `/splits`, `after` is required. A request with an unknown parameter, a parameter sent twice, or a value that conflicts with the endpoint or your organization's feed scope returns `400` with a typed `code` and an `error` message naming the problem.
 
 | Parameter | Values | Description |
 | --- | --- | --- |
-| `after` | A cursor | Records written after this cursor, oldest first. Start with `0`, then send the `next_after` of the previous response. Can't be sent with `before`. |
-| `before` | A cursor | Records written before this cursor, newest first. Send the `next_before` of the previous response to page back. Can't be sent with `after`. |
-| `since` | An age or a time | Only records written since then: an age such as `15m`, `30m`, `1h`, `6h`, or `2d`, or an ISO 8601 time such as `2026-11-14T00:00:00Z`. A time without an offset is read as UTC. |
-| `limit` | `1` to `500` | The most records in one response. Defaults to `50`. With `content=true`, the maximum is `50`; with `content=false`, up to `500`. |
-| `content` | `true` or `false` | Defaults to `true`. With `false`, every record's `html` is `null`, responses are far smaller, and `limit` can go up to `500`. |
-| `stream` | `default` or `full` | Defaults to `default`. `stream=full` returns every record in the feed. `stream=default` is the standard view; today it returns the same records as `full`. |
-| `subcategory` | `1` to `50` comma-separated subcategories supported by the feed | Filter parameter only (not emitted on individual records). Returns only records from sources in any listed subcategory: on Local, `restaurants`, `food_venues`, `hotels_lodging`, `attractions`, `tours_events`, `local_services`; on Curated and Global, vertical subcategories such as `newsroom_blogs`, `tech_support`, `gov_hqi`. Conflicting values on `/{vertical}/latest` return `400`. |
-| `country` | `1` to `50` comma-separated ISO 3166-1 alpha-2 country codes (or `ZZ`) supported by the feed | Only records from sources in any listed country (for example `AU`, `CA`, `GB`, `IE`, or `NZ` on Local; the United Kingdom is `GB`). On Curated and Global feeds, include `ZZ` to match global or multi-country sources alongside ISO alpha-2 codes such as `AU` or `GB`. |
-| `region` | `1` to `50` comma-separated ISO 3166-2 subdivision codes for countries in the feed | Only records from any listed region, such as `NZ-AUK` or `GB-ENG`. |
-| `domain` | `1` to `50` comma-separated domains or hostnames, such as `example.com` or `example.co.uk` | Only records whose `url` host matches any listed domain or any of its subdomains (for example, `domain=example.com` matches `example.com`, `www.example.com`, and `blog.example.com`). Pass the parent domain rather than `www.` when you want all subdomains included. |
-| `host` | `1` to `50` comma-separated hosts, such as `www.example.com` | Only records whose `url` has an exact host match with any listed host. |
-| `agents` | `1` to `4` comma-separated robots.txt user-agent names (product tokens), such as `ExampleBot,example-agent` | AND filter: keeps a record only when its site's robots.txt allows it for every named user-agent (leaves it out if disallowed for any of them). Each token is 1 to 64 characters of ASCII letters, `-`, and `_`. See below. |
+| `after` | Cursor integer (`0` to `9223372036854775807`) | Records written after this cursor, oldest first. Start with `0`, then send `next_after` from the previous response. Required on `/splits`. Must be canonical decimal (no signs, spaces, or multi-digit leading zeros) when sent with `through` or on `/splits`. Cannot be sent with `before`. |
+| `through` | Canonical cursor integer (`0` to `9223372036854775807`) | `/latest` only (rejected on `/splits`). Inclusive upper cursor bound returning records in `(after, through]` oldest first. Requires `after`, requires `through >= after`, and cannot be sent with `before` or a relative `since` age. When `after == through` and `through <= head_seq`, returns an empty `200` page with `next_after: through`, `more: false`, and costs no credits. On a terminal bounded page (`more: false`), `next_after` advances to `through`. Returns `400` (`through_above_head`) with `head_seq` when `through > head_seq`. |
+| `parts` | Positive canonical integer (`1` to `4294967295`) | `/splits` only (rejected on `/latest`). Desired number of disjoint ranges to split `(after, head]` into. Defaults to `8`. The server returns at most `64` ranges on `curated`, `global`, and dedicated verticals, can return fewer on custom feeds, and never returns more than `head - after` ranges. |
+| `before` | Cursor integer | `/latest` only (rejected on `/splits`). Records written before this cursor, newest first. Send `next_before` from the previous response to page backward. Cannot be sent with `after` or `through`. |
+| `since` | Age or ISO 8601 timestamp | Only records written since that time, such as `15m`, `30m`, `1h`, `6h`, `2d`, or `2026-11-14T00:00:00Z`. A timestamp without an offset is interpreted as UTC. Relative ages cannot be sent with `through` on `/latest` (`400` `relative_since_with_through`) or on `/splits` (`400` `invalid_query`). Pass an ISO 8601 timestamp instead. |
+| `limit` | `1` to `500` | `/latest` only (rejected on `/splits`). Maximum records in one response. Defaults to `50`. With `content=false`, up to `500` on all feeds. With `content=true`, up to `500` on `curated`, dedicated vertical endpoints, and custom feeds, and up to `50` on `local` and `global`. Higher values up to `500` are clamped server-side when `content=true` on feeds with a lower content page cap, while values outside `1` to `500` return `400`. |
+| `content` | `true` or `false` | `/latest` only (rejected on `/splits`). Defaults to `true` on `local`, `curated`, and `global`. On custom feeds, defaults to `false` unless the feed is configured to include HTML by default. Fresh Feed delivers raw `html` (not `markdown`). With `content=false`, every record sets `html` to `null` while preserving structured `extra` fields (such as `extra.product_fields`). Pass `content` explicitly when your consumer depends on one mode. |
+| `stream` | `default` or `full` | Defaults to `default`. Both streams exclude records isolated by per-feed robots policies. On custom feeds with a configured freshness window, `stream=default` restricts results to that window while `stream=full` returns all eligible records. On feeds without a freshness window, both return the same records. |
+| `subcategory` | `1` to `50` comma-separated subcategories supported by the feed | Filter parameter only (not emitted on individual records). Returns only records from sources in any listed subcategory. Local supports `restaurants`, `food_venues`, `hotels_lodging`, `attractions`, `tours_events`, and `local_services`. Curated and Global support vertical subcategories such as `newsroom_blogs`, `tech_support`, and `gov_hqi`. Conflicting values on `/{vertical}/latest` return `400`. |
+| `country` | `1` to `50` comma-separated ISO 3166-1 alpha-2 country codes (or `ZZ`) supported by the feed | Returns only records in any listed country (for example `AU`, `CA`, `GB`, `IE`, or `NZ` on Local, with the United Kingdom coded as `GB`). Curated supports 32 ISO 3166-1 alpha-2 country codes plus `ZZ` for global or multi-country sources, and Global supports ISO alpha-2 codes alongside `ZZ`. |
+| `region` | `1` to `50` comma-separated ISO 3166-2 subdivision codes for countries in the feed | Returns only records from any listed region, such as `NZ-AUK` or `GB-ENG`. |
+| `domain` | `1` to `50` comma-separated domains or hostnames, such as `example.com` or `example.co.uk` | Returns only records whose `url` host matches any listed domain or any of its subdomains (for example, `domain=example.com` matches `example.com`, `www.example.com`, and `blog.example.com`). Pass the parent domain rather than `www.` to include all subdomains. |
+| `host` | `1` to `50` comma-separated hosts, such as `www.example.com` | Returns only records whose `url` has an exact host match with any listed host. |
+| `agents` | `1` to `4` comma-separated robots.txt product tokens, such as `ExampleBot,example-agent` | AND filter that keeps a record only when its site's robots.txt allows it for every named user-agent. Each token must be `1` to `64` characters using ASCII letters, `-`, and `_` only (no digits). |
 
-Without `after` or `before`, a response starts at the newest record. `country`, `subcategory`, `region`, `domain`, and `host` each accept up to `50` comma-separated values (matching any listed value), and `agents` accepts `1` to `4` comma-separated user-agent names (requiring every named agent to be allowed); exceeding these limits returns `400`.
+Without `after` or `before`, a response starts at the newest record. `country`, `subcategory`, `region`, `domain`, and `host` each accept up to `50` comma-separated values (matching any listed value), and `agents` accepts `1` to `4` comma-separated user-agent names (requiring every named agent to be allowed). Exceeding these limits returns `400`.
 
 ### Filter by robots.txt
 
-With `agents`, the feed checks each record's URL against the most recently fetched robots.txt of its site using AND semantics — a record is kept only when every named user-agent token is allowed, and left out if any named token is disallowed:
+With `agents`, the feed checks each record's URL against the most recently fetched robots.txt of its site using AND semantics. A record is kept only when every named user-agent token is allowed, and it is omitted if any named token is disallowed:
 
-- A robots.txt that returned HTTP `404` or `410` is treated as allowing all agents.
-- A robots.txt that couldn't be read for another reason, such as a `401`, `403`, `429`, `5xx`, or a redirect, disallows all agents.
+- A robots.txt that returned HTTP `404` or `410` allows all agents.
+- A robots.txt that failed to load for another reason, such as `401`, `403`, `429`, `5xx`, or a redirect, disallows all agents.
 - A record whose site has no stored robots.txt is kept.
 
-Records left out this way still move the cursor forward, so a response can hold fewer records than `limit`.
+Records omitted by `agents` still advance the cursor, so a response can contain fewer records than `limit`.
 
-When an account has a configured default `agents` filter, requests can omit `agents` (the configured agent filter applies automatically) or pass a superset that includes the configured agent(s) alongside additional user-agent names (up to `4` total, checked with AND semantics). Passing a narrower `agents` list that omits a required agent returns `400`. When no default `agents` filter is configured, omitting `agents` leaves responses unchanged.
+When an organization has a configured default `agents` filter, omitting `agents` applies that filter automatically. You can also pass a superset that includes the configured agents plus additional user-agent names, up to `4` total, checked with AND semantics. Passing a narrower `agents` list that omits a required agent returns `400`. When no default `agents` filter is configured, omitting `agents` leaves responses unchanged.
 
 ```bash
 curl -s --compressed "https://api.firecrawl.dev/v2/fresh-vertical-feed/local/latest?after=0&since=1h&agents=ExampleBot,example-agent" \
@@ -196,7 +455,7 @@ curl -s --compressed "https://api.firecrawl.dev/v2/fresh-vertical-feed/local/lat
 
 ## Response
 
-An example response to a request with `after`, with the HTML shortened:
+An example response to a request with `after`:
 
 ```json
 {
@@ -205,7 +464,7 @@ An example response to a request with `after`, with the HTML shortened:
     {
       "id": "evt_3f9c2a7d1e8b4c6f0a2d5e71",
       "url": "https://www.example.com/whats-on/winter-night-market",
-      "html": "<!DOCTYPE html><html lang=\"en-GB\">…</html>",
+      "html": "<!DOCTYPE html><html lang=\"en-GB\"><head><title>Winter Night Market</title></head><body><h1>Winter Night Market returns to the riverside</h1></body></html>",
       "status_code": 200,
       "content_type": "text/html; charset=utf-8",
       "crawl_time": 1794615150,
@@ -226,79 +485,302 @@ An example response to a request with `after`, with the HTML shortened:
 
 | Field | Description |
 | --- | --- |
-| `feed` | The feed's name (for example, `local`, `curated`, or `global`). |
+| `feed` | The feed name (`local`, `curated`, or `global`) or the custom feed's slug. |
 | `events` | The records. Oldest first with `after`, otherwise newest first. |
-| `next_after` | Only with `after`. Send it as `after` on your next request. |
-| `more` | Only with `after`. `true` when more records may be waiting, so request again right away. |
-| `next_before` | Only without `after`. Send it as `before` to get older records. `null` when there are no older records. |
+| `next_after` | Present only with `after`. Send it as `after` on your next request. On bounded requests (`through`), advances to `through` on the terminal page (`more: false`) even when the tail is empty or filtered. On byte-cap splits (`more: true`), stops at the last returned record. |
+| `more` | Present only with `after`. `true` when more records may be waiting, so request again right away. An empty `events` array can still return `more: true` when filters or `agents` omit every record in a batch. |
+| `next_before` | Present only without `after`. Send it as `before` to get older records. `null` when there are no older records. |
+| `head_seq` | Present on `/latest` responses for `curated`, `global`, dedicated vertical endpoints, and custom feeds. The feed's head cursor position as of the read. |
 
-A response stops before 8 MiB, so it can hold fewer records than `limit` while more are waiting. `more` and `next_before` account for that.
+A response stops before `256 MiB` on `curated`, dedicated vertical endpoints, and custom feeds, or before `8 MiB` on `local` and `global`, so a page can hold fewer records than `limit` while more are waiting. The feed always returns at least one record even if that record alone exceeds the byte cap. `more` and `next_before` account for byte-cap splits.
+
+### Response headers
+
+| Header | When sent | Description |
+| --- | --- | --- |
+| `X-Fresh-Feed-Records` | `200` responses from `/latest` only | Non-negative base-10 integer equal to the exact count of records in `events` (including `0` for empty pages), matching the billable record count for that response. Omitted on `/splits` and on all error responses. |
+| `Retry-After` | `429` and upstream `503` responses | Whole seconds to wait before retrying the request. |
+| `Allow` | `405` responses | `GET` for `HEAD` requests, or `GET, HEAD` for other unsupported methods. |
+| `Content-Encoding` | Compressed responses | Present when the body is compressed (`gzip`, `zstd`, or `br`). |
+| `X-Request-Id` | Responses that reach a Fresh Feed route | Request identifier for tracing and support. |
+
+Server-to-server HTTP clients can read `X-Fresh-Feed-Records` directly without parsing the JSON body. Browser cross-origin `fetch()` calls cannot read custom response headers because CORS does not expose them.
 
 ### Record fields
 
-Each record carries these fields (plus `region_code` when a region is available). Times are Unix seconds, UTC.
+Each record carries these fields, plus optional fields (`seq`, `region_code`, and `extra`) when applicable. Times are Unix seconds, UTC.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `id` | string | `evt_` followed by 24 hex characters. Unique per record. |
-| `url` | string | The page's canonical URL when it's on the source's site, otherwise the URL the page was fetched from after redirects. Tracking parameters are removed. |
-| `html` | string or null | The page's raw HTML as fetched, up to 4 MiB. `null` with `content=false`. |
+| `id` | string | `evt_` followed by 24 hex characters, or `tevt_` followed by 24 hex characters for custom-feed-only records. Unique per record. |
+| `seq` | integer (optional) | Present on custom feed records, giving that record's cursor position. Omitted on `local`, `curated`, and `global`. |
+| `url` | string | The page's canonical URL when it is on the source's site, otherwise the URL the page was fetched from after redirects. Tracking parameters are removed. |
+| `html` | string or null | The page's raw HTML as fetched, up to 4 MiB, or `null` when `content=false`. Fresh Feed does not return a `markdown` field. |
 | `status_code` | integer or null | The HTTP status of the fetch. |
-| `content_type` | string or null | The `Content-Type` of the fetch. |
+| `content_type` | string or null | The `Content-Type` header of the fetch. |
 | `crawl_time` | integer | When the page was fetched. |
-| `updated_time` | integer or null | When the page last changed: the modified time the page states (`article:modified_time`, `og:updated_time`, or `dateModified`), else its sitemap's `lastmod` (`null` when neither is present). When the two are more than an hour apart, the earlier one. |
-| `published_time` | integer or null | When the page was published, as explicit page markup states (`null` otherwise). A date from the URL, an RSS/Atom feed, or a listing is never used. |
+| `updated_time` | integer or null | When the page last changed: the modified time the page states (`article:modified_time`, `og:updated_time`, or `dateModified`), else its sitemap's `lastmod` (`null` when neither is present). When the two are more than an hour apart, the earlier one is used. Also `null` if earlier than `published_time`. |
+| `published_time` | integer or null | When the page was published, as explicit page markup states (`null` otherwise). A date from the URL, an RSS or Atom feed, or a listing is never used. |
 | `title` | string | The page's `og:title`, else its `<title>`, else the title its source listed. Can be an empty string. |
 | `description` | string or null | The page's meta description, else its `og:description`. |
-| `category` | string | The feed's category (`local`, `curated`, or `global`). Identifies the feed rather than a vertical or subcategory. |
+| `category` | string | The underlying feed category (`local`, `curated`, or `global`). On custom feeds, top-level `feed` is the custom slug while `category` reflects the underlying feed. |
 | `author` | string or null | The page's author. `null` when the page names none, or when the author is an organization, such as the site or business naming itself. |
-| `country_code` | string | The source's two-letter ISO 3166-1 alpha-2 country code (for example `AU`, `CA`, `GB`, `IE`, or `NZ` on Local), or `ZZ` for global or multi-country sources on Curated and Global feeds. |
-| `region_code` | string (optional) | ISO 3166-2 subdivision code (such as `NZ-AUK`) when available for the record. Omitted when absent. |
-| `language_code` | string or null | The primary subtag of the page's stated language, in lower case, such as `en` or `fr`. |
+| `country_code` | string | Two-letter ISO 3166-1 alpha-2 country code (or `ZZ` for global or multi-country sources). Derived from page-level placement when enabled on a source, otherwise from the source's country. |
+| `region_code` | string or null (optional) | ISO 3166-2 subdivision code (such as `NZ-AUK` or `GB-ENG`) when available, `null` on page-placed records without a resolved subdivision, or omitted when absent. |
+| `language_code` | string or null | The primary subtag of the page's stated language, in lowercase, such as `en` or `fr`. |
+| `extra` | object (optional) | Present on custom feeds when enrichment data exists for the record, and omitted when empty. Returned identically whether `content=false` or `content=true`. Can contain `matched_keywords` (`string[]`, omitted when empty) and `product_fields` (`object`, omitted when not enabled or no product is extracted). |
 
-`published_time` and `updated_time` are populated only when explicit page markup or sitemap timestamps exist (`published_time` uses page markup only; `updated_time` can also fall back to a sitemap `lastmod`), and are `null` otherwise. Both are also `null` unless the timestamp gives a full time of day with a time zone (bare dates and exact-midnight timestamps aren't used), or when that time is before 1990 or later than `crawl_time`.
+`published_time` and `updated_time` are populated only when explicit page markup or sitemap timestamps exist. `published_time` uses page markup only, while `updated_time` can also fall back to a sitemap `lastmod`. Both require a full time of day with a time zone, so bare dates and exact-midnight timestamps become `null`. Timestamps before 1990 or later than `crawl_time` also become `null`, and `updated_time` is `null` if it is earlier than `published_time`.
 
-Each record's `category` field reflects the feed (`local`, `curated`, or `global`), while `subcategory` is a query filter parameter and is not emitted on individual record objects. `country_code`, and the `country` and `subcategory` filters, describe the source the page came from rather than the page itself. Filter by `subcategory` or poll a dedicated `/{vertical}/latest` endpoint (`newsroom-blogs`, `tech-support`, or `gov-hqi`) when you need records scoped to a specific vertical.
+On custom feeds, top-level `feed` identifies the custom slug while each record's `category` reflects the underlying feed (`local`, `curated`, or `global`). `subcategory` is a query filter parameter and is not emitted on individual records. When a source uses page-level placement, `country_code`, `region_code`, and the `country` and `region` filters reflect the page itself. For all other sources, `country_code` and `country` reflect the source. Filter by `subcategory` or poll a dedicated `/{vertical}/latest` endpoint (`newsroom-blogs`, `tech-support`, or `gov-hqi`) when you need records scoped to a specific vertical.
+
+## Structured product fields
+
+Custom feeds that opt in to structured product extraction can include `extra.product_fields` on retail product records. `extra.product_fields` is populated only when all of the following hold:
+
+- The feed or source subscription has structured product extraction enabled.
+- Extraction finds at least one anchor field: `price`, `availability`, or `retailer_id`.
+- The extracted product identifier is consistent with the identifier stated in the page URL when the URL specifies one.
+- The page is a valid product page rather than an error or interstitial response.
+
+When those conditions are not met, `product_fields` is omitted from `extra` (and `extra` itself is omitted if no other enrichment fields, such as `matched_keywords`, are present). `extra.product_fields` is unaffected by `content=false`, so it is returned in full even when `html` is `null`.
+
+Whenever `extra.product_fields` is present, all 21 keys are always serialized, with missing optional fields set to `null`.
+
+An example custom-feed response containing `extra.product_fields` with `content=false`:
+
+```json
+{
+  "feed": "retail-catalog",
+  "events": [
+    {
+      "id": "tevt_8a4b2c1d9e0f3a5b6c7d8e9f",
+      "seq": 40182,
+      "url": "https://shop.example.com/products/northstar-book-14-512gb",
+      "html": null,
+      "status_code": 200,
+      "content_type": "text/html; charset=utf-8",
+      "crawl_time": 1794616200,
+      "updated_time": 1794615900,
+      "published_time": 1794612000,
+      "title": "Northstar Book 14 Laptop - 512 GB - Slate Gray",
+      "description": "14-inch portable laptop with 512 GB solid-state storage.",
+      "category": "curated",
+      "author": null,
+      "country_code": "US",
+      "language_code": "en",
+      "extra": {
+        "matched_keywords": [
+          "Northstar Book 14"
+        ],
+        "product_fields": {
+          "storefront": "shop.example.com",
+          "product_title": "Northstar Book 14 Laptop - 512 GB - Slate Gray",
+          "model": "Northstar Book 14",
+          "capacity": "512 GB",
+          "color": "Slate Gray",
+          "carrier": null,
+          "condition": "new",
+          "price": 1199.0,
+          "currency": "USD",
+          "price_display": "$1,199.00",
+          "price_note": null,
+          "availability": "in_stock",
+          "availability_text": "In Stock",
+          "seller": "Example Electronics",
+          "ships_from": "Example Electronics",
+          "id_type": "SKU",
+          "retailer_id": "NSB14-512-SG",
+          "manufacturer_part_number": "NB14-512G-US",
+          "priced_for": "New York, NY 10001",
+          "priced_locally": true,
+          "extracted_by": "structured"
+        }
+      }
+    }
+  ],
+  "next_after": 40182,
+  "more": false
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `storefront` | string | Lowercase URL hostname with any leading `www.` removed (for example `shop.example.com`). Never `null`. |
+| `product_title` | string or null | Extracted product title with collapsed whitespace and storefront suffixes removed where applicable. |
+| `model` | string or null | Product model name parsed from specifications, overview fields, or the title. |
+| `capacity` | string or null | Normalized storage or memory capacity from specifications, variant selectors, or the title (for example `256 GB` or `1 TB`). |
+| `color` | string or null | Product color or finish from structured markup, specifications, variant selectors, or the title. |
+| `carrier` | string or null | Wireless carrier or lock status from specifications or the title (for example `Unlocked`), or `null` when not applicable. |
+| `condition` | string or null | Normalized item condition: `new`, `used`, `refurbished`, `damaged`, or `null`. On some storefronts, an inferred `new` condition is cleared to `null` when `priced_locally` is `false`. |
+| `price` | number or null | Positive numeric price. Cleared to `null` when `priced_locally` is `false`. |
+| `currency` | string or null | ISO 4217 currency code (for example `USD`, `GBP`, `EUR`, `CAD`, or `JPY`). Cleared to `null` when `priced_locally` is `false`. |
+| `price_display` | string or null | Raw formatted price string as shown on the page (for example `$1,199.00`). Retained even when `price` and `currency` are cleared because `priced_locally` is `false`. |
+| `price_note` | string or null | Pricing caveat, financing or activation note, or `"the page was priced for a delivery location or currency outside the storefront's market"` when `priced_locally` is `false` and a price or currency was detected. |
+| `availability` | string or null | Normalized stock state: `in_stock`, `out_of_stock`, `pre_order`, `back_order`, `no_featured_offer`, `not_deliverable`, or `null`. |
+| `availability_text` | string or null | Raw availability or buy-box button text as displayed on the page. |
+| `seller` | string or null | Merchant or seller name. |
+| `ships_from` | string or null | Fulfillment or shipping origin party. |
+| `id_type` | string or null | Identifier scheme when `retailer_id` is present: `SKU`, `ASIN`, or `ITEM_ID`. Always `null` when `retailer_id` is `null`. |
+| `retailer_id` | string or null | Retailer item identifier, such as a SKU, 10-character ASIN, or item ID. |
+| `manufacturer_part_number` | string or null | Manufacturer Part Number (MPN) or manufacturer model code when present on the page. |
+| `priced_for` | string or null | Delivery location or local store context that the displayed price applies to. |
+| `priced_locally` | boolean or null | Whether the detected currency and `priced_for` location match the storefront's home market: `true` if verified local, `false` if priced for a foreign currency or delivery location (which clears `price` and `currency`, keeps `price_display`, and sets `price_note` when a price or currency was detected), or `null` if unknown or inconclusive. |
+| `extracted_by` | string | Identifier of the extraction path that produced the record (for example `schema_org` or `structured`). Never `null`. |
+
+## Push webhooks
+
+Fresh Feed supports cursor-backed push webhooks (`fresh_feed.batch`) for enabled feeds (`curated` and custom feeds). Firecrawl maintains the subscription cursor on your behalf and sends an HTTP `POST` to your endpoint whenever new matching records arrive.
+
+There are no self-serve API endpoints to create, update, or delete Fresh Feed webhook subscriptions. Contact your Firecrawl account team to configure a subscription with:
+
+- **Target URL.** An `https` endpoint that resolves to a public IP address.
+- **Feed slug and filters.** The enabled feed slug (`curated` or a custom feed granted to your organization) and optional query filters (`subcategory`, `country`, `region`, `domain`, `host`, and `agents`).
+- **Poll interval.** Defaults to `30` seconds, configurable from `5` to `3600` seconds.
+- **Batch size.** Defaults to `100` records, up to `500` when `include_content` is `false` or up to `250` when `include_content` is `true`.
+- **Content mode.** Defaults to lightweight metadata (`include_content: false`, which sets `html` to `null` while keeping `extra`). Set `include_content: true` to include raw HTML in each record.
+- **Custom headers and metadata.** Optional static request headers and optional key-value pairs echoed in top-level `metadata`.
+
+### Webhook payload
+
+Each webhook delivery sends a JSON envelope with `type` set to `"fresh_feed.batch"`:
+
+```json
+{
+  "success": true,
+  "type": "fresh_feed.batch",
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "webhookId": "0195f8a2-7c4d-7e10-9a3b-1c2d3e4f5a6b",
+  "data": [
+    {
+      "feed": "retail-catalog",
+      "from_seq": 40180,
+      "to_seq": 40182,
+      "count": 1,
+      "include_content": false,
+      "events": [
+        {
+          "id": "tevt_8a4b2c1d9e0f3a5b6c7d8e9f",
+          "seq": 40182,
+          "url": "https://shop.example.com/products/northstar-book-14-512gb",
+          "html": null,
+          "status_code": 200,
+          "content_type": "text/html; charset=utf-8",
+          "crawl_time": 1794616200,
+          "updated_time": 1794615900,
+          "published_time": 1794612000,
+          "title": "Northstar Book 14 Laptop - 512 GB - Slate Gray",
+          "description": "14-inch portable laptop with 512 GB solid-state storage.",
+          "category": "curated",
+          "author": null,
+          "country_code": "US",
+          "language_code": "en",
+          "extra": {
+            "matched_keywords": [
+              "Northstar Book 14"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "metadata": {
+    "environment": "production"
+  }
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `success` | boolean | Always `true`. |
+| `type` | string | Always `"fresh_feed.batch"`. |
+| `id` | string | The webhook subscription UUID. |
+| `webhookId` | string | A UUIDv7 generated for this batch. Reused across delivery retries, and regenerated if the cursor range is re-polled after a recovery. |
+| `data` | array | Single-element array containing the batch object: `feed` (feed slug), `from_seq` (cursor before the batch), `to_seq` (cursor after the batch), `count` (number of records in `events`), `include_content` (whether raw HTML is included), and `events` (array of Fresh Feed records). |
+| `metadata` | object (optional) | Static key-value metadata configured on the subscription. Omitted when empty. |
+
+Empty polls advance the subscription cursor without sending a `POST` request or billing credits.
+
+### Verification and delivery requirements
+
+- **Signature verification.** Every delivery includes `Content-Type: application/json` and an `X-Firecrawl-Signature` header in the format `sha256=<lowercase hex>`, computed with HMAC-SHA256 over the raw JSON request body using the webhook secret shown in your account's Advanced settings. See [Webhook Security](/webhooks/security) for verification examples in Node.js and Python.
+- **Reserved headers.** Custom headers configured on a subscription cannot override `X-Firecrawl-Signature`, `Content-Type`, `Host`, `Content-Length`, `Transfer-Encoding`, or `Connection`.
+- **Network and redirect rules.** Target URLs must resolve to a public IP address (private, loopback, link-local, and `localhost` addresses are rejected). Firecrawl does not follow redirects, so any `3xx` response fails delivery.
+- **Timeout.** Each delivery attempt times out after `10` seconds. Return a `2xx` status promptly and process the batch asynchronously.
+
+### Retries and delivery guarantees
+
+- **Delivery retries.** HTTP `408`, `429`, `5xx`, and network or timeout errors retry 3 times at 1 minute, 5 minutes, and 15 minutes (4 total attempts, without using the endpoint's `Retry-After` header). Other non-`2xx` responses, including `3xx` redirects and other `4xx` statuses, fail without retry.
+- **Subscription pauses and credit deferral.** Firecrawl pauses a subscription on permanent configuration or authorization errors, or after sustained internal polling failures. On credit-billed accounts, insufficient credits defer polling for 5 minutes without counting as a failure.
+- **At-least-once delivery.** Deliveries are at-least-once. Delivery retries reuse the same `webhookId`, while re-polling a cursor range after a worker recovery generates a new `webhookId`. Deduplicate records by record `id` (or by `feed`, `from_seq`, and `to_seq`), not by `webhookId`.
+
+## Zero Data Retention (ZDR)
+
+Fresh Feed applies Zero Data Retention automatically for organizations with enforced organization-wide ZDR (there is no per-request ZDR parameter):
+
+- **Polling API.** For organizations with enforced Search ZDR, request logs redact request paths and query parameters, omit usage analytics, and schedule cleanup of request metadata.
+- **Push webhooks.** For organizations with enforced Scrape or Search ZDR, webhook deliveries run with a 30-minute total TTL. Retries are scheduled only if they fit inside that 30-minute window, and expired or failed batches are dropped rather than retained in a dead-letter queue.
 
 ## New pages and updates
 
-- A page enters the feed when its source first lists it. Pages a source already listed when the feed started reading it aren't sent.
-- It enters again when its source lists a later modified time for it and the page's main content has changed. The new record has a new `id` and the same `url`, so keep the latest record for each `url`.
-- A change outside the main content, such as ads, navigation, or a cookie banner, doesn't add a record. Neither does a sitemap that re-dates pages without changing them.
+- A page enters the feed when its source first lists it. Pages a source already listed when the feed started reading it are not sent.
+- A page enters again when its source lists a later modified time for it and the page's main content has changed. The new record has a new `id` and the same `url`, so keep the latest record for each `url`.
+- A change outside the main content, such as ads, navigation, or a cookie banner, does not add a record. A sitemap that re-dates pages without changing their content does not add a record either.
 
 ## What the feed leaves out
 
-A page is delivered with its content or not at all. The feed skips a page when:
+A page is delivered with its content or not at all. The feed skips a page when any of the following apply:
 
-- the page fails to load, or the site blocks the request;
-- the page is paywalled;
-- its HTML is larger than 4 MiB;
-- its site's robots.txt disallows it for the crawler token set for your feed;
-- a `robots` meta tag, or one named for that crawler token, says `none`, `noindex`, `noarchive`, `noai`, or `noimageai`, or the page reserves text and data mining with a `tdm-reservation` meta tag;
-- it's screened out by the feed's content-safety filters (such as adult content and illegal hard drugs; additional screening rules, such as online gambling promotions, vary by feed).
+- The page fails to load or the site refuses the request.
+- The page is paywalled.
+- Its HTML is larger than 4 MiB.
+- Its site's robots.txt disallows it for the crawler token configured for your feed.
+- A `robots` meta tag, or one named for that crawler token, states `none`, `noindex`, `noarchive`, `noai`, or `noimageai`, or the page reserves text and data mining with a `tdm-reservation` meta tag.
+- The feed's content-safety filters exclude it, such as adult content and illegal hard drugs. Additional screening rules, such as online gambling promotions, vary by feed.
 
 ## Compression
 
-Records carry raw HTML, so responses are large. Send an `Accept-Encoding` header (such as `Accept-Encoding: gzip`) and the response comes back compressed with `gzip`, `zstd`, or `br`: the one your header weights highest, or in that order when it weights them the same. Most HTTP clients send the header and decompress for you. With curl, add `--compressed`. A very small response, such as one with no records, can come back uncompressed. A request whose header refuses an uncompressed body and accepts none of the three gets a `406`.
+Records with `content=true` carry raw HTML, so responses can be large. Send `Accept-Encoding: gzip` for the fastest compressed transfer on `content=true` responses. The server also supports `zstd` and `br`, picking the coding your header weights highest and defaulting to `gzip`, `zstd`, then `br` on a tie. Request `zstd` with a higher quality weight only when minimizing wire bytes matters more than response latency. Most HTTP clients send `Accept-Encoding` and decompress automatically; with curl, pass `--compressed -H "Accept-Encoding: gzip"`. A very small response, such as one with no records, can come back uncompressed. A request whose header refuses an uncompressed body and accepts none of the three returns `406`.
 
 ## Errors
 
-Every error except `405` (and `404` on `HEAD` for an unknown vertical) has a JSON body with an `error` message.
+Fresh Feed error responses include a machine-readable `code` string alongside `error` (and `"success": false` on gateway responses). Some auth, billing, and rate-limit responses include additional diagnostic fields such as `retry_after_seconds`. Match on HTTP status and `code`, not on English `error` wording. `405` responses to `HEAD` return an empty body with `Allow: GET`.
 
-| Status | Meaning |
-| --- | --- |
-| `400` | A query parameter is invalid, unknown, repeated, or conflicts with the endpoint or your team's feed scope (such as a conflicting `subcategory` on a vertical route, sending `before` and `after` together, or an `after` cursor above the feed's newest cursor). The `error` names the problem. |
-| `401` | The API key is missing or invalid. |
-| `402` | Insufficient credits for the request. On credit-billed feeds, the pre-check requires credits for up to `limit` records (`50` max with `content=true`, `500` max with `content=false`), and billing charges per returned record. |
-| `403` | The Fresh Feed API, requested feed endpoint, or vertical isn't enabled for your team. |
-| `404` | Unknown vertical on `/v2/fresh-vertical-feed/{vertical}/latest`. |
-| `405` | The request used `HEAD` on a valid feed or vertical endpoint (`Allow: GET`). Use `GET`. |
-| `406` | `Accept-Encoding` accepts none of the codings the feed sends. |
-| `429` | Your team is over its rate limit. Wait for the number of seconds in the `Retry-After` header. |
-| `502` | The request couldn't be completed. Retry with the same cursor. |
-| `503` | The feed is temporarily unavailable. Retry the same request after the seconds in `Retry-After` (if present) or after a short backoff. |
-| `504` | The response didn't start within 30 seconds. Retry with the same cursor. |
+When `after` or `through` exceeds the feed's head cursor, the `400` response also includes `head_seq`:
+
+```json
+{
+  "success": false,
+  "error": "through is above the feed's head_seq, 1010",
+  "code": "through_above_head",
+  "head_seq": 1010
+}
+```
+
+```json
+{
+  "success": false,
+  "error": "after is above the feed's highest seq, 1010",
+  "code": "after_above_head",
+  "head_seq": 1010
+}
+```
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| `400` | `invalid_query`, `relative_since_with_through`, `through_above_head`, `after_above_head` | A query parameter is invalid, unknown, repeated, or conflicts with the endpoint or your organization's feed scope. Sending a relative `since` age with `through` on `/latest` returns `relative_since_with_through`, while a relative `since` on `/splits` returns `invalid_query`. Sending `through` above the feed's head returns `through_above_head` with `head_seq`. Sending `after` above the feed's head on `/splits` or on an `after` request without `through` that finds no records past the cursor returns `after_above_head` with `head_seq`. |
+| `401` | `unauthorized` | The API key is missing or invalid. |
+| `402` | `insufficient_credits` (or a specific billing code such as `api_key_spend_limit` or `platform_managed_credits`) | Insufficient credits for the request. `/splits` never runs a credit pre-check or charges credits. On credit-billed `/latest` requests, the pre-check requires credits for `1` record on `local`, or up to `limit` records on `curated`, `global`, dedicated vertical, and custom feeds (defaulting to `50` when `limit` is omitted), capped at `500` on `curated`, dedicated verticals, and custom feeds. On `global`, the cap is `250`, or `500` with `content=false`. `global` returns at most `50` records per page with `content=true`, but the pre-check still reserves up to `250`. With `through`, the pre-check is at most `through - after`, so `after == through` skips it. Billing charges per returned record, and zero-record responses cost no credits. |
+| `403` | `forbidden` | The Fresh Feed API, requested feed slug, or vertical is not enabled for your organization, the API key lacks the required scope, or the account is not allowed to access the feed (enforced on both `/latest` and `/splits`). Also returned for `GET` requests to unknown feed slugs or verticals. |
+| `404` | `not_found` | An authorized custom feed is disabled or unavailable upstream. |
+| `405` | None (empty body) for `HEAD`, `METHOD_NOT_ALLOWED` for other methods | `HEAD` on a `/latest` or `/splits` path returns an empty body with `Allow: GET`. Other unsupported HTTP methods on a `/latest` or `/splits` path return `METHOD_NOT_ALLOWED`. Use `GET`. |
+| `406` | `not_acceptable` | `Accept-Encoding` rejects uncompressed responses and accepts none of `gzip`, `zstd`, or `br`. |
+| `429` | `rate_limited` | Your organization exceeded its request rate limit, or the custom feed is busy. Wait for the number of seconds in `Retry-After` and reduce parallel worker concurrency if needed. |
+| `451` | `unavailable_for_legal_reasons` | The request was blocked due to regional or legal restrictions. Includes `Cache-Control: no-store`. |
+| `502` | `upstream_error` | The request could not be completed upstream. Retry with the same cursor. |
+| `503` | `upstream_unavailable`, `service_unavailable` | `upstream_unavailable` when the feed is temporarily unavailable upstream (includes `Retry-After: 5`). `service_unavailable` when the feed is misconfigured for your organization or the auth backend is unavailable. Retry after `Retry-After` (if present) or a short backoff. |
+| `504` | `upstream_timeout` | The response did not start within 30 seconds. Retry with the same cursor. |
 
 ## Rate limits
 
-During the beta, each team can make 100 requests a minute across Fresh Feed endpoints by default, shared by all of its API keys. A sync loop that waits a minute between quiet polls — or 15 to 60 minutes for batch polling — uses a small part of that.
+During the beta, each organization can make `100` requests per minute across Fresh Feed `/latest` and `/splits` endpoints by default, shared across all of its API keys and parallel catch-up workers. Custom enterprise rate limits are available on request. A sync loop that waits 1 minute between quiet polls, or 15 to 60 minutes for batch polling, uses a small share of that limit.
