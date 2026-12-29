@@ -55,10 +55,15 @@ for retired_page in mcp-server/keyless-api-key.mdx \
   fi
 done
 
-# The entry page routes by credential mode, then by client. It stays a chooser,
-# not a setup manual.
+# The entry page leads with the keyless URL and two one-line installs, then routes
+# by credential mode and client. Full setup manuals stay on the audience pages.
 require "$chooser_page" "sidebarTitle: 'Get Started'"
-require "$chooser_page" "title: Get Started"
+require "$chooser_page" "title: Firecrawl MCP Server"
+require "$chooser_page" "## Connect in 30 seconds"
+require "$chooser_page" "claude mcp add --transport http firecrawl https://mcp.firecrawl.dev/v2/mcp"
+require "$chooser_page" "codex mcp add firecrawl --url https://mcp.firecrawl.dev/v2/mcp"
+require "$chooser_page" "npx -y firecrawl-cli@latest setup mcp"
+require "$chooser_page" "https://docs.firecrawl.dev/mcp-server/keyless.md"
 require "$chooser_page" '<CardGroup cols={3}>'
 require "$chooser_page" 'title="Try Instantly"'
 require "$chooser_page" 'title="Sign in"'
@@ -68,8 +73,6 @@ require "$chooser_page" 'href="/mcp-server/keyless#try-keyless"'
 require "$chooser_page" 'href="/mcp-server/oauth"'
 # API key setup lives on For Agents (/v2/mcp). The chooser card routes there.
 require "$chooser_page" 'href="/mcp-server/keyless#add-an-api-key"'
-require "$chooser_page" "## Add an API key"
-require "$chooser_page" "Authorization: Bearer <FIRECRAWL_API_KEY>"
 forbid "$chooser_page" 'href="/mcp-server#add-an-api-key"'
 # Both full client walkthroughs stay reachable from the entry page.
 require "$chooser_page" 'title="For Agents"'
@@ -78,8 +81,7 @@ require "$chooser_page" 'href="/mcp-server/keyless"'
 require "$chooser_page" "Sign in via browser."
 forbid "$chooser_page" "Sign in via browser or use an API key."
 forbid "$chooser_page" "## Fix a broken connection"
-# Tools and Run locally are deliberately out of the primary nav, so the chooser
-# and both audience pages have to keep them reachable.
+# The chooser and both audience pages keep Tools and Run locally one click away.
 require "$chooser_page" "/mcp-server/tools"
 require "$chooser_page" "/mcp-server/local"
 # Agent-readable setup: the client selector is JSX and does not survive the
@@ -99,7 +101,9 @@ require "$agent_page" '<Visibility for="agents">'
 require "$agent_page" 'codex mcp add firecrawl --url https://mcp.firecrawl.dev/v2/mcp'
 require "$agent_page" "## Try keyless"
 require "$agent_page" "## Add an API key"
-require "$agent_page" "URL: https://mcp.firecrawl.dev/v2/mcp"
+require "$agent_page" "Keyless server URL (Streamable HTTP, no credential): \`https://mcp.firecrawl.dev/v2/mcp\`"
+require "$agent_page" "## Other clients"
+require "$agent_page" "--bearer-token-env-var FIRECRAWL_API_KEY"
 require "$agent_page" "Authorization: Bearer <FIRECRAWL_API_KEY>"
 require "$agent_page" "Keyless MCP is rate limited and exposes Search, Scrape, and Parse."
 require "$agent_page" "/mcp-server/tools"
@@ -147,10 +151,10 @@ require "$selector" 'https://mcp.firecrawl.dev/v2/mcp'
 require "$selector" 'variant === "human"'
 require "$selector" 'useState(clients[0].id)'
 require "$selector" 'codex mcp add firecrawl --url ${mcpUrl} && codex mcp login firecrawl'
-# The card lists exactly the four developer clients, in this order. ChatGPT and
+# The card lists exactly these developer clients, in this order. ChatGPT and
 # Claude.ai are reached from the guide links on For Humans, not from a tab here:
 # a tab would have to configure a different endpoint than the card's own URL.
-expected_clients='codex claude-code cursor opencode'
+expected_clients='codex claude-code cursor opencode droid'
 actual_clients="$(grep -oE '^      id: "[a-z-]+"' "$selector" | sed 's/.*"\(.*\)"/\1/' | tr '\n' ' ' | sed 's/ $//')"
 if [ "$actual_clients" != "$expected_clients" ]; then
   echo "expected selector clients to be exactly: $expected_clients" >&2
@@ -159,7 +163,7 @@ if [ "$actual_clients" != "$expected_clients" ]; then
 fi
 # Every tab carries a sublabel under the client name; a missing one renders an
 # empty cell and misaligns the tab strip.
-for client_name in 'name: "Codex"' 'name: "Claude Code"' 'name: "Grok Build"' 'name: "OpenCode"'; do
+for client_name in 'name: "ChatGPT & Codex"' 'name: "Claude & Claude Code"' 'name: "Grok Build"' 'name: "OpenCode"' 'name: "Droid"'; do
   if ! grep -A1 -F -- "$client_name" "$selector" | grep -Fq 'detail:'; then
     echo "expected a detail sublabel directly after $client_name in $selector" >&2
     exit 1
@@ -216,24 +220,18 @@ check_redirect /mcp-server/keyless-api-key /mcp-server/keyless
 check_redirect /mcp-server/agent-mcp /mcp-server/keyless
 check_redirect /mcp-server/human-mcp /mcp-server/oauth
 
-# English nav is Get Started, then For Agents, then For Humans. The group root
-# is the chooser so clicking MCP expands and opens Get Started.
-english_pages='["mcp-server","mcp-server/keyless","mcp-server/oauth"]'
+# English nav is Get Started, For Agents, For Humans, then the reference pages.
+# The group root is the chooser so clicking MCP expands and opens Get Started.
+# Tools and Run locally are in the nav because Mintlify builds llms.txt from it.
+english_pages='["mcp-server","mcp-server/keyless","mcp-server/oauth","mcp-server/chatgpt-managed-access","mcp-server/tools","mcp-server/local"]'
 english_count="$(jq --argjson pages "$english_pages" '[.navigation.languages[] | select(.language == "en") | .. | objects | select(.group? == "MCP" and .root? == "mcp-server" and (has("icon") | not) and .pages == $pages)] | length' docs.json)"
 if [ "$english_count" -ne 2 ]; then
   echo "expected two icon-free English MCP nav groups rooted at Get Started; found $english_count" >&2
   exit 1
 fi
-# Tools and Run locally stay out of the primary nav and are reached from the pages.
-nav_leaf_count="$(jq '[.navigation.languages[] | select(.language == "en") | .. | strings | select(. == "mcp-server/tools" or . == "mcp-server/local")] | length' docs.json)"
-if [ "$nav_leaf_count" -ne 0 ]; then
-  echo "mcp-server/tools and mcp-server/local must stay out of the English MCP nav, found $nav_leaf_count entries" >&2
-  exit 1
-fi
-# Localized files are translation-managed, so localized groups keep indexing the
-# existing translated leaves until the pipeline syncs the audience slugs.
+# Localized groups index the translated audience pages plus Tools and Run locally.
 for language in es fr ja pt-BR zh; do
-  expected="[\"${language}/mcp-server\",\"${language}/mcp-server/oauth\",\"${language}/mcp-server/keyless-api-key\",\"${language}/mcp-server/tools\",\"${language}/mcp-server/local\"]"
+  expected="[\"${language}/mcp-server\",\"${language}/mcp-server/keyless\",\"${language}/mcp-server/oauth\",\"${language}/mcp-server/tools\",\"${language}/mcp-server/local\"]"
   count="$(jq --arg language "$language" --arg root "${language}/mcp-server" --argjson pages "$expected" '[.navigation.languages[] | select(.language == $language) | .. | objects | select(.group? == "MCP" and .root? == $root and .pages == $pages)] | length' docs.json)"
   if [ "$count" -ne 2 ]; then
     echo "expected two translation-managed MCP nav groups for $language, found $count" >&2
@@ -254,10 +252,10 @@ require introduction.mdx '<McpClientSelector variant="human" />'
 forbid introduction.mdx '<McpClientSelector />'
 
 # Client configuration fields verified against official client documentation.
-require quickstarts/gemini-cli.mdx '"httpUrl": "https://mcp.firecrawl.dev/v2/mcp"'
-forbid quickstarts/gemini-cli.mdx '"url": "https://mcp.firecrawl.dev/v2/mcp"'
+require quickstarts/gemini-cli.mdx '"type": "http"'
+require quickstarts/gemini-cli.mdx '"url": "https://mcp.firecrawl.dev/v2/mcp"'
 require quickstarts/antigravity.mdx '"serverUrl": "https://mcp.firecrawl.dev/v2/mcp"'
-require quickstarts/windsurf.mdx '~/.codeium/windsurf/mcp_config.json'
+require quickstarts/windsurf.mdx '~/.config/devin/mcp_config.json'
 
 # The Cursor deeplink must install the hosted keyless server, never a local
 # command with an API-key placeholder.
@@ -281,10 +279,13 @@ require "$ai_onboarding" "Hosted MCP exposes the narrower keyless Search, Scrape
 require developer-guides/llm-sdks-and-frameworks/elevenagents.mdx "Keyless MCP exposes exactly Search, Scrape, and Parse, with shared limits."
 for quickstart in amp antigravity cursor gemini-cli opencode windsurf; do
   file="quickstarts/${quickstart}.mdx"
-  require "$file" "keyless Search, Scrape, and Parse"
   require "$file" "/mcp-server/oauth"
   require "$file" "/mcp-server/keyless#add-an-api-key"
   forbid "$file" "FIRECRAWL_API_KEY"
+done
+# Antigravity and Cursor lead with sign-in, so only the keyless-first guides state the keyless scope.
+for quickstart in amp gemini-cli opencode windsurf; do
+  require "quickstarts/${quickstart}.mdx" "keyless Search, Scrape, and Parse"
 done
 for quickstart in claude-code codex-cli grok-build; do
   file="quickstarts/${quickstart}.mdx"
@@ -300,7 +301,7 @@ forbid quickstarts/grok-build.mdx "-e FIRECRAWL_API_KEY="
 
 # Generic English links enter through the canonical MCP URL rather than silently
 # choosing one audience.
-require introduction.mdx "[Model Context Protocol](/mcp-server)"
+require introduction.mdx "[MCP server](/mcp-server)"
 require introduction.mdx '## Get started'
 require introduction.mdx 'No account or API key is required for this request.'
 require introduction.mdx '<ScrapeCURL />'
