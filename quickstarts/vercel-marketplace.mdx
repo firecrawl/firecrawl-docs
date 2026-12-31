@@ -173,31 +173,39 @@ If you are building an agent with the [Vercel AI SDK](/developer-guides/llm-sdks
 npm install firecrawl-aisdk ai
 ```
 
-Then mint a resource token with the helper above and pass Firecrawl tools to your model.
+Then, inside each request, mint a resource token with the helper above and pass Firecrawl tools to your model. Don't build the tools at module scope: a warm deployment would keep sending an expired token.
 
 <Note>
 The example below uses the Vercel AI Gateway model string format. Configure your AI SDK model provider or AI Gateway credentials separately.
 </Note>
 
+Create a route handler at `app/api/agent/route.ts`:
+
 ```typescript
+import { NextResponse } from "next/server";
 import { generateText, stepCountIs } from "ai";
 import { FirecrawlTools } from "firecrawl-aisdk";
 import { getFirecrawlToken } from "@/lib/firecrawl";
 
-const { systemPrompt, ...tools } = FirecrawlTools({
-  apiKey: await getFirecrawlToken(),
-});
+export async function POST(request: Request) {
+  const { prompt } = await request.json();
+  const { systemPrompt, ...tools } = FirecrawlTools({
+    apiKey: await getFirecrawlToken(),
+  });
 
-const { text } = await generateText({
-  model: "anthropic/claude-sonnet-5.5",
-  system: systemPrompt,
-  tools,
-  stopWhen: stepCountIs(20),
-  prompt: "Search for recent Vercel AI SDK examples, scrape the best sources, and summarize them.",
-});
+  const { text } = await generateText({
+    model: "anthropic/claude-sonnet-5.5",
+    system: systemPrompt,
+    tools,
+    stopWhen: stepCountIs(20),
+    prompt,
+  });
 
-console.log(text);
+  return NextResponse.json({ text });
+}
 ```
+
+A run that can last longer than five minutes outlives its token. Split it into shorter requests, or run it in a background job that mints a new token for each step.
 
 ## Next steps
 
