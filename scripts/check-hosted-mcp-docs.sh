@@ -159,7 +159,7 @@ if [ "$actual_clients" != "$expected_clients" ]; then
 fi
 # Every tab carries a sublabel under the client name; a missing one renders an
 # empty cell and misaligns the tab strip.
-for client_name in 'name: "Codex"' 'name: "Claude Code"' 'name: "Cursor"' 'name: "OpenCode"'; do
+for client_name in 'name: "Codex"' 'name: "Claude Code"' 'name: "Grok Build"' 'name: "OpenCode"'; do
   if ! grep -A1 -F -- "$client_name" "$selector" | grep -Fq 'detail:'; then
     echo "expected a detail sublabel directly after $client_name in $selector" >&2
     exit 1
@@ -268,7 +268,8 @@ forbid ai-onboarding.mdx 'RklSRUNSQVdMX0FQSV9LRVk'
 require "$tools_page" "Start with [Get Started](/mcp-server)"
 require "$tools_page" "The former Extract MCP tool is deprecated"
 require "$tools_page" '`firecrawl_crawl` normally starts a crawl and polls it to a terminal state before returning.'
-require "$tools_page" '`firecrawl_agent` is asynchronous'
+forbid "$tools_page" '`firecrawl_agent` is asynchronous'
+forbid "$tools_page" '| Run autonomous research | `firecrawl_agent` and `firecrawl_agent_status` |'
 require "$tools_page" 'If the configured URL is `/v2/mcp-oauth`, sign in again through the client.'
 require "$local_page" "Node.js 22 or newer"
 require "$local_page" "npx -y firecrawl-mcp@latest"

@@ -183,8 +183,8 @@ You can now choose what formats you want your output in. You can specify multipl
 - Images (`images`) - extract all image URLs from the page, with optional enrichment (`detailed`, `enrich`: `dimensions`, `classification`, `file`, and `dedupe: "visual"`) returning structured metadata in `imageDetails`
 - Branding (`branding`) - extract brand identity and design system
 - Product (`product`, with optional `dedupeImages`) - extract a structured product (title, price, availability, variants) from product pages
-- Audio (`audio`) - extract MP3 audio from supported video URLs, e.g. YouTube (returns a signed GCS URL, expires after 1 hour)
-- Video (`video`) - extract video from supported video URLs, e.g. YouTube, at best quality or capped with `maxResolution` (returns a signed GCS URL, expires after 1 hour)
+- Audio (`audio`) - extract MP3 audio from supported video URLs, e.g. YouTube (returns a signed GCS URL, expires after 1 hour, or 24 hours with [ZDR](#zero-data-retention-zdr))
+- Video (`video`) - extract video from supported video URLs, e.g. YouTube, at best quality or capped with `maxResolution` (returns a signed GCS URL, expires after 1 hour, or 24 hours with [ZDR](#zero-data-retention-zdr))
 - Network (`{ "type": "network", "urls": [...] }`) - capture matching background network responses (`fetch`, XHR, document, script, iframe) into `data.network`
 - Query (`query`, with `prompt` and optional `mode`) - ask a natural-language question about the page; the answer is returned in the `answer` field
 
@@ -409,6 +409,69 @@ Pass `{ "type": "parse", "rules": { ... } }` in `formats` to run CSS selectors a
 - **Missing values**: unmatched scalar or nested items return `null`; unmatched lists return `[]`.
 - **Limits**: up to 5 nesting levels and up to 100 total fields per schema. You may include at most one `parse` format per request.
 
+<CodeGroup>
+
+```python Python
+from firecrawl import Firecrawl
+
+firecrawl = Firecrawl(api_key="fc-YOUR-API-KEY")
+
+doc = firecrawl.scrape(
+    "https://example.com/catalog",
+    formats=[
+        {
+            "type": "parse",
+            "rules": {
+                "heading": "h1",
+                "ctaUrl": "a.cta@href",
+                "products": {
+                    "selector": ".product-card",
+                    "type": "list",
+                    "output": {
+                        "id": ":scope@data-id",
+                        "name": ".title",
+                        "price": ".price",
+                        "url": "a@href",
+                    },
+                },
+            },
+        }
+    ],
+)
+
+print(doc.parsed)
+```
+
+```js Node
+import Firecrawl from "@mendable/firecrawl-js";
+
+const firecrawl = new Firecrawl({ apiKey: "fc-YOUR-API-KEY" });
+
+const doc = await firecrawl.scrape("https://example.com/catalog", {
+  formats: [
+    {
+      type: "parse",
+      rules: {
+        heading: "h1",
+        ctaUrl: "a.cta@href",
+        products: {
+          selector: ".product-card",
+          type: "list",
+          output: {
+            id: ":scope@data-id",
+            name: ".title",
+            price: ".price",
+            url: "a@href",
+          },
+        },
+      },
+    },
+  ],
+});
+
+console.log(doc.parsed);
+```
+
 ```bash cURL
 curl -X POST "https://api.firecrawl.dev/v2/scrape" \
   -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
@@ -436,6 +499,8 @@ curl -X POST "https://api.firecrawl.dev/v2/scrape" \
     ]
   }'
 ```
+
+</CodeGroup>
 
 Output:
 
@@ -472,6 +537,41 @@ Request `"emails"`, `"phoneNumbers"`, or `{ "type": "links", "includeText": true
 
 All three helpers run against filtered HTML (`onlyMainContent` defaults to `true`), so set `"onlyMainContent": false` when contact details or links live in site headers or footers.
 
+<CodeGroup>
+
+```python Python
+from firecrawl import Firecrawl
+
+firecrawl = Firecrawl(api_key="fc-YOUR-API-KEY")
+
+doc = firecrawl.scrape(
+    "https://example.com/contact",
+    formats=[
+        "emails",
+        "phoneNumbers",
+        {"type": "links", "includeText": True},
+    ],
+)
+
+print(doc.emails, doc.phone_numbers, doc.links_with_text)
+```
+
+```js Node
+import Firecrawl from "@mendable/firecrawl-js";
+
+const firecrawl = new Firecrawl({ apiKey: "fc-YOUR-API-KEY" });
+
+const doc = await firecrawl.scrape("https://example.com/contact", {
+  formats: [
+    "emails",
+    "phoneNumbers",
+    { type: "links", includeText: true },
+  ],
+});
+
+console.log(doc.emails, doc.phoneNumbers, doc.linksWithText);
+```
+
 ```bash cURL
 curl -X POST "https://api.firecrawl.dev/v2/scrape" \
   -H "Authorization: Bearer $FIRECRAWL_API_KEY" \
@@ -485,6 +585,8 @@ curl -X POST "https://api.firecrawl.dev/v2/scrape" \
     ]
   }'
 ```
+
+</CodeGroup>
 
 Output:
 
@@ -1152,6 +1254,89 @@ For complex websites, Firecrawl offers enhanced mode that provides better succes
 
 Learn more about [Enhanced Mode](/features/enhanced-mode).
 
+## Web Bot Auth (Verified Agent)
+
+Opt in to cryptographically signed bot requests using [Web Bot Auth (RFC 9421)](https://www.firecrawl.dev/bot) by setting `webBotAuth: true` (`web_bot_auth=True` in Python). This option is off by default and applies only to requests that explicitly enable it (supported across `/v2/scrape`, `/v2/crawl`, `/v2/batch/scrape`, and `/v2/search` `scrapeOptions`).
+
+When `webBotAuth` is enabled:
+
+- Outbound requests are signed per hop with Ed25519 HTTP Message Signatures (`Signature-Agent`, `Signature-Input`, and `Signature` headers), verifiable against the signed JWKS directory at `https://api.firecrawl.dev/.well-known/http-message-signatures-directory`.
+- Requests identify as `Mozilla/5.0 (compatible; FirecrawlAgent/1.0; +https://firecrawl.dev/bot)` with browser client hints (`Sec-Ch-Ua*`) stripped.
+- `robots.txt` directives are enforced for the `FirecrawlAgent` user-agent token (`ignoreRobotsTxt: true` is rejected).
+- Caching is bypassed and disabled (`maxAge: 0`, `storeInCache: false`).
+- `proxy: "stealth"`, `proxy: "enhanced"`, and `lockdown: true` are rejected; `proxy: "auto"` is normalized to `"basic"`.
+
+<CodeGroup>
+
+```python Python
+from firecrawl import Firecrawl
+
+firecrawl = Firecrawl(api_key="fc-YOUR_API_KEY")
+
+doc = firecrawl.scrape(
+    "https://example.com",
+    formats=["markdown"],
+    web_bot_auth=True,
+)
+print(doc.markdown)
+```
+
+```js Node
+import Firecrawl from "@mendable/firecrawl-js";
+
+const firecrawl = new Firecrawl({ apiKey: "fc-YOUR_API_KEY" });
+
+const doc = await firecrawl.scrape("https://example.com", {
+  formats: ["markdown"],
+  webBotAuth: true,
+});
+console.log(doc.markdown);
+```
+
+```bash cURL
+curl -X POST https://api.firecrawl.dev/v2/scrape \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer fc-YOUR_API_KEY" \
+  -d '{
+    "url": "https://example.com",
+    "formats": ["markdown"],
+    "webBotAuth": true
+  }'
+```
+
+</CodeGroup>
+
+See [firecrawl.dev/bot](https://www.firecrawl.dev/bot) for full verification details and `robots.txt` examples for site operators.
+
+### Custom signing keys
+
+Organizations can sign `webBotAuth: true` requests with their own Ed25519 key, `Signature-Agent` origin, `User-Agent`, and `robots.txt` token instead of Firecrawl's default `FirecrawlAgent/1.0` identity.
+
+Configure and verify a custom key using the account endpoints (requires an API key with the `Account` permission):
+
+- [`GET /v2/team/web-bot-auth`](/api-reference/endpoint/web-bot-auth-get) returns the current configuration and public JWK (never the private key).
+- [`PUT /v2/team/web-bot-auth`](/api-reference/endpoint/web-bot-auth-update) saves or updates your signing key and crawler identity.
+- [`POST /v2/team/web-bot-auth/verify`](/api-reference/endpoint/web-bot-auth-verify) fetches `<signatureAgent>/.well-known/http-message-signatures-directory` and verifies that the published JWKS includes your configured key, the `Content-Digest` header matches the response body, and the RFC 9421 signature verifies against your configured Ed25519 key.
+- [`DELETE /v2/team/web-bot-auth`](/api-reference/endpoint/web-bot-auth-delete) removes the custom configuration and reverts to Firecrawl's default key.
+
+When a custom key is configured and `enabled: true`, requests with `webBotAuth: true` sign with your key, send your configured `User-Agent`, and enforce `robots.txt` for your `robotsUserAgent` token. When unconfigured or disabled, requests fall back to Firecrawl's default key and `FirecrawlAgent/1.0`.
+
+```bash cURL
+curl -X PUT https://api.firecrawl.dev/v2/team/web-bot-auth \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer fc-YOUR_API_KEY" \
+  -d '{
+    "enabled": true,
+    "signatureAgent": "https://crawler.example.com",
+    "userAgent": "Mozilla/5.0 (compatible; ExampleBot/1.0; +https://example.com/bot)",
+    "robotsUserAgent": "ExampleBot",
+    "privateKey": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
+  }'
+
+curl -X POST https://api.firecrawl.dev/v2/team/web-bot-auth/verify \
+  -H "Authorization: Bearer fc-YOUR_API_KEY"
+```
+
 ## Zero Data Retention (ZDR)
 
 Firecrawl supports Zero Data Retention (ZDR) for teams with strict data handling requirements. When enabled, Firecrawl will not persist any page content or extracted data beyond the lifetime of the request.
@@ -1176,7 +1361,7 @@ ZDR also covers searches. See [Search ZDR](/features/search#zero-data-retention-
 ZDR adds **1 additional credit per page** on top of the base scrape cost.
 
 <Note>
-Screenshots are the one exception to ZDR's no-retention rule. A ZDR screenshot (including screenshots and PDFs from `actions`) is stored in a separate short-lived bucket, and the URL Firecrawl returns expires after 24 hours. The file is deleted automatically shortly after that, typically within a day. Download it within 24 hours if you need to keep it.
+Screenshots, audio and video are the exceptions to ZDR's no-retention rule, because Firecrawl returns them as links rather than inline. A ZDR screenshot (including screenshots and PDFs from `actions`), and the file from the `audio` or `video` format, are stored in a separate short-lived bucket under a random name, and the URL Firecrawl returns expires after 24 hours. The file is deleted automatically shortly after that, typically within a day. Download it within 24 hours if you need to keep it. ZDR audio and video are downloaded fresh for each request and never served from or saved to a shared cache, and they cost the same 4 additional credits per page as without ZDR.
 </Note>
 
 > Are you an AI agent that needs a Firecrawl API key? See [firecrawl.dev/agent-onboarding/SKILL.md](https://www.firecrawl.dev/agent-onboarding/SKILL.md) for automated onboarding instructions.
