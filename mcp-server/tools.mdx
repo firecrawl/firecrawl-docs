@@ -41,7 +41,7 @@ Start with [Get Started](/mcp-server) and pick [For Agents](/mcp-server/keyless)
 | Answer a programming question | `firecrawl_developer_search` | You need primary-source answers from issues, merged pull requests, READMEs, and curated docs. |
 | Answer a legal or regulatory question | `firecrawl_gov_search` | You need statutes, regulations, codes, court opinions, or other government publications from the [Firecrawl Government Index](/features/gov). |
 | Monitor changes | `firecrawl_monitor_*` | You need recurring checks, diffs, and webhook or email notifications. |
-| Run batched jobs | `firecrawl_job_create`, `firecrawl_job_run`, `firecrawl_job_status`, `firecrawl_job_export`, and `firecrawl_job_cancel` | You need to run batched search, scrape, pipe (search then scrape), or Alexandria operations under one job handle with deduplication, async polling, cancellation, and export. |
+| Run a batch | `firecrawl_batch_create`, `firecrawl_batch_run`, `firecrawl_batch_status`, `firecrawl_batch_export`, and `firecrawl_batch_cancel` | Group searches, scrapes, search-to-scrape pipelines, and Alexandria calls under one handle and export the results. |
 | Check credit usage | `firecrawl_credit_usage` | You need the team's remaining credits, or what credits were spent on by month or day, optionally split by endpoint or API key. |
 | Send product feedback | `firecrawl_search_feedback` and `firecrawl_feedback` | You want to rate search results or report endpoint-level quality. |
 
@@ -135,13 +135,28 @@ Use the schema shown by your MCP client for the current arguments. The feature g
     Each call is charged the provider's listed price, reported in `credits`. An offers lookup whose token matches nothing is free. The `condition` filter is live on the hosted server; the local `firecrawl-mcp` 3.43.1 release does not include it yet.
   </Accordion>
 
-  <Accordion title="Run batched jobs">
-    `firecrawl_job_create`, `firecrawl_job_run`, `firecrawl_job_status`, `firecrawl_job_export`, and `firecrawl_job_cancel` group multiple `search`, `scrape`, `pipe` (search and scrape top unique results in parallel), or `alexandria` operations under one `job_...` handle. They require an authenticated session (not available on keyless sessions) and are available on all plans on the hosted server (`firecrawl_job_create`, `firecrawl_job_run`, `firecrawl_job_status`, and `firecrawl_job_export` are also in `firecrawl-mcp` 3.43.1 or later). Teams with Zero Data Retention, lockdown mode, or zero retention TTL cannot use jobs (`JOBS_ZDR_NOT_SUPPORTED`).
+  <Accordion title="Run a batch">
+    For three or more independent operations, use `firecrawl_batch_create`. A batch can mix `search`, `scrape`, `pipe` (search and scrape the top unique results), and supported `alexandria` calls. For example, pass these arguments to search two topics and read a known page.
 
-    - **Create and run.** Pass up to 500 `ops` to `firecrawl_job_create` (or omit `ops` to create an empty handle) and add more batches with `firecrawl_job_run`. Operations in the same job deduplicate for free and can carry a `tag` for filtered status checks or exports. A `search` op with `scrapeOptions` allows at most 10 scraped results per op (`limit * sources <= 10`); use separate `search` and `scrape` ops or a `pipe` op for larger batches.
-    - **Concurrency and async execution.** `concurrency` defaults to your plan concurrency limit (capped at your team limit, up to 500). For large batches, set `async: true` to enqueue without blocking, then poll with `firecrawl_job_status` (`wait: true`, `timeoutMs` up to 30000 ms, default 15000 ms). `firecrawl_job_status` also reports `concurrencyLimit` and completion `estimate`, or lists recent jobs when `jobId` is omitted.
-    - **Cancel.** Call `firecrawl_job_cancel` with `jobId` to cancel every queued operation so no further credits are spent on them. Operations already running finish, completed results stay exportable, and the response returns `cancelledOps` and the updated job summary.
-    - **Export.** `firecrawl_job_export` writes results as `markdown` (default), `json`, `jsonl`, `csv`, `tsv`, `xlsx`, or `zip`, returning a download link and optional `inline` content for text formats up to 2 MB. Synchronous `firecrawl_job_create` and `firecrawl_job_run` calls can also pass `export` to generate an export as soon as the batch finishes (not allowed with `async: true`).
+    ```json
+    {
+      "ops": [
+        { "op": "search", "query": "Firecrawl scrape formats" },
+        { "op": "search", "query": "Firecrawl web search sources" },
+        { "op": "scrape", "url": "https://docs.firecrawl.dev" }
+      ]
+    }
+    ```
+
+    Batches require authentication and can spend credits. All hosted plans support batches except teams with Zero Data Retention, lockdown mode, or zero retention TTL (`JOBS_ZDR_NOT_SUPPORTED`). If your client doesn't list the tools you need, run individual operations instead.
+
+    - **Create or extend a batch.** Save the returned `job.id` and pass it as `jobId` to the other tools. You can omit `ops` to create an empty batch. Add work with `firecrawl_batch_run`. Each request accepts up to 500 operations, with parallelism limited by your plan. Identical operations in one batch deduplicate for free. Set a `tag` to filter results. A `search` with `scrapeOptions` allows up to 10 scraped results per operation (`limit * sources <= 10`).
+    - **Check progress.** Use `async: true` for large batches. With more than 20 operations and no inline export, this is the default. Call `firecrawl_batch_status` with `wait: true` to wait up to 15 seconds by default (maximum `timeoutMs` of 30000). Omit `jobId` to list recent batches. Check status before retrying a timed-out request.
+    - **Read results.** Synchronous operations return results in `ops[].data` when available. Status omits result data by default. Set `includeData: true` and page with `offset` and `limit`. If the inline payload exceeds 100 KB, request a smaller page or export the results.
+    - **Export.** Use `firecrawl_batch_export` with `inline: false` for a download. Supported formats are `markdown` (default), `json`, `jsonl`, `csv`, `tsv`, `xlsx`, and `zip`. Synchronous create and run calls also accept `export`.
+    - **Cancel.** Use `firecrawl_batch_cancel` to stop queued work. Running operations finish and completed results stay available.
+
+    **Migrating from Jobs.** Existing `job_...` handles work with Batch tools. Use `firecrawl_batch_create` for new work. The deprecated `firecrawl_job_run`, `firecrawl_job_status`, `firecrawl_job_export`, and `firecrawl_job_cancel` tools remain available for existing handles during migration. The REST API accepts both `/v2/batches` and `/v2/jobs`. The separate `/v2/batch/scrape` endpoint still handles URL-only batch scrapes.
   </Accordion>
 
   <Accordion title="Enable optional feedback tools">
